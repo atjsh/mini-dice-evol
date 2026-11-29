@@ -89,14 +89,14 @@ const shots = {
     await page.screenshot({ path: join(OUT, "screen-settings.png") });
     await ctx.close();
   },
-  // MD-0010: frozen frames of each effect, the slow-reply loop, the held dice of Grab & Drop.
+  // MD-0010: frozen frames of each effect, start to rest, and a late reply.
   async "throw-frames"() {
     const sets = {
-      cupSlam: "0,150,300,700,1060,1260,1560",
-      spoonCatapult: "0,120,250,360,640,1200,1700",
-      runeCircle: "0,200,450,760,1000,1300",
-      grabDrop: "0,180,330,560,800,1250,1600",
-      quickDrop: "0,150,400,700,950,1200",
+      cupSlam: "0,120,250,500,800,1000,1150,1300,1500",
+      spoonCatapult: "0,150,300,423,480,800,1250,1500,2000",
+      runeCircle: "0,200,450,700,820,950,1150,1520",
+      grabDrop: "0,100,200,300,425,550,700,900",
+      quickDrop: "0,80,160,300,470,600,800",
     };
     for (const [effect, ts] of Object.entries(sets)) {
       const { page, ctx } = await open(`/frames?effect=${effect}&ts=${ts}&faces=4,5&reply=60`, { width: 1640, height: 340 });
@@ -107,8 +107,10 @@ const shots = {
     }
   },
   async "throw-slow-reply"() {
-    const { page, ctx } = await open("/frames?effect=cupSlam&ts=300,1000,1800,4300,8100,9000&faces=2,6&reply=8000", { width: 1460, height: 340 });
-    await page.waitForTimeout(1500);
+    // The reply at 4.2 s: the dice tumble for about 2 s, hop off the table towards the
+    // player, and are thrown back in once the reply is in.
+    const { page, ctx } = await open("/frames?effect=quickDrop&ts=300,900,1500,2100,2300,3500,4400,4600,4900,5450&faces=2,6&reply=4200", { width: 1640, height: 340 });
+    await page.waitForTimeout(1800);
     await page.screenshot({ path: join(OUT, "throw-slow-reply.png"), fullPage: true });
     await ctx.close();
   },

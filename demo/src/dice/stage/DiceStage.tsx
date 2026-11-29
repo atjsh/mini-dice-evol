@@ -15,6 +15,7 @@ import { useReducedMotion, useSettings } from "../../settings.ts";
 import type { ThrowController } from "../controller.ts";
 import { EFFECTS } from "../effects/index.ts";
 import type { Face } from "../faces.ts";
+import type { Pose } from "../physics/plan.ts";
 import {
   DEFAULT_GRAB,
   ESCALATE_AT,
@@ -64,6 +65,8 @@ export function DiceStage({
   const hold = useRef(createHold());
   const [holding, setHolding] = useState(false);
   const [restFaces, setRestFaces] = useState<[Face, Face]>([5, 3]);
+  // Where the dice lie: a physical throw ends anywhere on the felt.
+  const [rest, setRest] = useState<[Pose, Pose] | null>(null);
   const [stats, setStats] = useState<StageStats | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const throwing = state?.status === "throwing";
@@ -82,7 +85,7 @@ export function DiceStage({
   }, [controller]);
 
   const start = useCallback(
-    (energy: number, grab?: Grab) => {
+    (energy: number, grab?: Grab, held = false) => {
       if (!ready()) return;
       void controller
         .start({
@@ -92,11 +95,14 @@ export function DiceStage({
           forced: settings.faces,
           lowTier: tier <= 1,
           from: restFaces,
+          rest: rest ?? undefined,
+          held,
           grab,
         })
         .then((faces) => {
           if (faces) {
             setRestFaces(faces);
+            setRest(controller.restPose());
             onLanded?.(faces);
           }
         });
@@ -105,6 +111,7 @@ export function DiceStage({
       controller,
       ready,
       restFaces,
+      rest,
       settings.effect,
       settings.latency,
       settings.faces,
@@ -112,6 +119,13 @@ export function DiceStage({
       onLanded,
     ],
   );
+
+  // The gesture handler reads the latest of these, so it subscribes once: re-subscribing in
+  // the middle of a hold would lose the press, and the dice would never be let go.
+  const latest = useRef({ start, ready, effect: settings.effect, tier });
+  useEffect(() => {
+    latest.current = { start, ready, effect: settings.effect, tier };
+  });
 
   // Two gestures, both read by GSAP's Observer:
   // - swipe up (touch) or drag up (mouse); speed sets the energy, never the result;
@@ -127,66 +141,83 @@ export function DiceStage({
         -((y - r.top) / r.height) * 2 + 1,
       ];
     };
+    // Let go: thrown from where the spring holds the dice, as they move.
+    const letGo = () => {
+      h.active = false;
+      setHolding(false);
+      controller.release({
+        at: h.at ?? DEFAULT_GRAB.at,
+        vel: h.vel,
+        rot: h.rot ?? undefined,
+      });
+    };
+    const cancel = () => {
+      if (h.active) letGo();
+    };
+    el.addEventListener("pointercancel", cancel);
     const obs = Observer.create({
       target: el,
       type: "touch,pointer",
       dragMinimum: 2,
       onPress: (self) => {
+        const { start, ready, effect, tier } = latest.current;
         if (!ready()) return;
-        if (!EFFECTS[controller.peek(settings.effect, tier <= 1)].held) return;
+        if (!EFFECTS[controller.peek(effect, tier <= 1)].held) return;
         toNdc(self.x ?? 0, self.y ?? 0);
-        h.samples = [];
-        h.vel = [0, 0, 0];
+        h.last = 0;
         h.at = null;
+        h.rot = null;
         h.active = true;
         setHolding(true);
+        // Any release throws, so the press commits: the request goes out now (MD-0010).
+        start(1, undefined, true);
       },
       onDrag: (self) => {
         if (h.active) toNdc(self.x ?? 0, self.y ?? 0);
       },
       onRelease: (self) => {
         if (h.active) {
-          h.active = false;
-          setHolding(false);
-          const v = h.vel;
-          const speed = Math.hypot(v[0], v[2]);
-          start(0.8 + Math.min(0.5, speed / 12), {
-            at: h.at ?? DEFAULT_GRAB.at,
-            vel: [v, v],
-          });
+          letGo();
           return;
         }
         // Observer reports touch and pointer movement like scrolling, so the swipe is judged
         // on release: the finger travelled up by at least 40 px.
         if ((self.startY ?? 0) - (self.y ?? 0) < 40) return;
-        start(0.7 + Math.min(0.6, Math.abs(self.velocityY) / 4000));
+        latest.current.start(
+          0.7 + Math.min(0.6, Math.abs(self.velocityY) / 4000),
+        );
       },
     });
     return () => {
       obs.kill();
+      el.removeEventListener("pointercancel", cancel);
       h.active = false;
     };
-  }, [start, ready, controller, settings.effect, tier]);
+  }, [controller]);
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === " " || e.key === "Enter" || e.key === "ArrowUp") {
       e.preventDefault();
-      if (!e.repeat) start(1, held ? DEFAULT_GRAB : undefined);
+      // A key press picks held dice up and lets go (no grab: the lift is planned).
+      if (!e.repeat) start(1);
     }
   };
 
   // Captions while waiting: louder at 1.5 s and 4 s, "still rolling" at 8 s.
   useEffect(() => {
     if (!throwing || !state) return;
-    const id = setInterval(
-      () => setElapsed(performance.now() - state.startedAt),
-      200,
-    );
+    const id = setInterval(() => {
+      // From the moment the dice left the hand (a held throw waits for it).
+      const released = controller.released();
+      setElapsed(
+        released === null ? 0 : performance.now() - state.startedAt - released,
+      );
+    }, 200);
     return () => {
       clearInterval(id);
       setElapsed(0);
     };
-  }, [throwing, state]);
+  }, [throwing, state, controller]);
 
   const handleCue = useCallback(
     (name: string, level: number) => {
@@ -242,6 +273,7 @@ export function DiceStage({
               controller={controller}
               tier={tier}
               restFaces={restFaces}
+              rest={rest}
               onCue={handleCue}
               hold={hold}
               onStats={showStats ? setStats : undefined}
@@ -276,12 +308,13 @@ export function DiceStage({
       {/* V1's roll button, now the label of the swipe target. */}
       <div className="pointer-events-none absolute inset-x-3 bottom-3 text-center">
         <p
-          className={`rounded-xl py-2.5 text-sm font-semibold text-white ${throwing ? "bg-v1-lock" : "bg-v1-blue"}`}
+          className={`rounded-xl py-2.5 text-sm font-semibold text-white ${throwing && !holding ? "bg-v1-lock" : "bg-v1-blue"}`}
         >
-          {throwing
-            ? t("roll.rolling")
-            : holding
-              ? t("roll.letGo")
+          {/* A held throw has begun at the press, but the dice are still in the hand. */}
+          {holding
+            ? t("roll.letGo")
+            : throwing
+              ? t("roll.rolling")
               : held
                 ? t("roll.hold")
                 : t("roll.swipe")}

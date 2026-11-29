@@ -1,7 +1,8 @@
-import { restHeight } from "./cube.ts";
+// The sampler (MD-0010): pose = f(effect, throw, time). The dice are rigid bodies whose
+// motion is planned once per throw state (physics/); props (cup, spoon, rune ring) follow
+// keyframes. Pure: the same inputs give the same frame on every platform.
+
 import {
-  REST_YAW,
-  TRAY_RADIUS,
   type Burst,
   type Cue,
   type DiceEffect,
@@ -11,7 +12,7 @@ import {
   type NodeTrack,
   type Phase,
 } from "./effect.ts";
-import { orientationFor, type Face } from "./faces.ts";
+import type { Face } from "./faces.ts";
 import {
   axisAngle,
   fromEulerDeg,
@@ -19,11 +20,16 @@ import {
   lerp,
   lerpVec,
   mul,
-  slerp,
   type Quat,
   type Vec3,
 } from "./math.ts";
-import { rng } from "./random.ts";
+import { dieAt, type Pose } from "./physics/plan.ts";
+import {
+  heldSchedule,
+  physicsOnly,
+  planFor,
+  plannedSchedule,
+} from "./physics/throws.ts";
 
 /** A throw is over this long at least, so a fast reply never cuts an effect short. */
 export const MIN_DWELL = 450;
@@ -34,22 +40,31 @@ export const STILL_ROLLING_AT = 8000;
 
 export interface Throw {
   seed: number;
-  /** 0.7–1.3, from the gesture's speed. Changes height and shake only. */
+  /** 0.7–1.3, from the gesture's speed. Changes how hard the dice are thrown, never the result. */
   energy: number;
-  /** Milliseconds after the gesture when Intake's reply arrived, or null while waiting. */
+  /** Milliseconds after the throw began when Intake's reply arrived, or null while waiting. */
   resultAt: number | null;
   faces: [Face, Face] | null;
-  /** Milliseconds after the gesture when the request failed, or null. */
+  /** Milliseconds after the throw began when the request failed, or null. */
   failedAt: number | null;
-  /** The faces showing before the throw, so it starts from the resting dice without a jump. */
+  /** The faces showing before the throw (used when no resting pose is known). */
   from?: [Face, Face];
-  /** Grab & Drop: where each die was let go, and its velocity (units per second). */
+  /** Grab & Drop: where each die was let go, how it was turned, and its velocity. */
   grab?: Grab;
+  /**
+   * Grab & Drop: when the dice were let go (ms after the press, which began the throw), or
+   * null while they are still held. Absent: let go at once (a key press).
+   */
+  releasedAt?: number | null;
+  /** Where and how each die lay before the throw (a physical throw ends anywhere). */
+  rest?: [Pose, Pose];
 }
 
 export interface Grab {
   at: [Vec3, Vec3];
   vel: [Vec3, Vec3];
+  /** How each die was turned in the hand when let go. */
+  rot?: [Quat, Quat];
 }
 
 /** Where held dice float when the throw starts without a pointer (a key press). */
@@ -64,14 +79,10 @@ export const DEFAULT_GRAB: Grab = {
   ],
 };
 
-/** Gravity for Grab & Drop, in units per second squared. */
-export const GRAVITY = 24;
-const FLOOR = 0.5;
-const BOUNCE = 0.22;
-const FRICTION = 5;
+/** Held dice stay over the felt, inside this radius. */
 export const BOARD_RADIUS = 2.4;
 
-/** Clamps a release velocity so every drop has landed well inside the windup. */
+/** Clamps a release velocity to what a hand can give a die. */
 export function clampVelocity(v: Vec3): Vec3 {
   const h = Math.hypot(v[0], v[2]);
   const k = h > 4 ? 4 / h : 1;
@@ -85,32 +96,6 @@ export function clampHeld(p: Vec3): Vec3 {
   return [p[0] * k, Math.max(1.2, Math.min(3, p[1])), p[2] * k];
 }
 
-/**
- * A die let go at `at` with velocity `vel`, `t` seconds later: falls under gravity, bounces
- * once, then slides to a stop on the board. Closed form, so the same on every platform.
- */
-export function ballistic(at: Vec3, vel: Vec3, t: number): Vec3 {
-  const [x0, y0, z0] = clampHeld(at);
-  const [vx, vy, vz] = clampVelocity(vel);
-  // First contact: y0 + vy·t − ½g·t² = FLOOR.
-  const t1 = (vy + Math.sqrt(vy * vy + 2 * GRAVITY * (y0 - FLOOR))) / GRAVITY;
-  const keep = (x: number, z: number): Vec3 => {
-    const h = Math.hypot(x, z);
-    const k = h > BOARD_RADIUS ? BOARD_RADIUS / h : 1;
-    return [x * k, 0, z * k];
-  };
-  if (t <= t1) {
-    const [x, , z] = keep(x0 + vx * t, z0 + vz * t);
-    return [x, y0 + vy * t - 0.5 * GRAVITY * t * t, z];
-  }
-  const [x1, , z1] = keep(x0 + vx * t1, z0 + vz * t1);
-  const up = (GRAVITY * t1 - vy) * BOUNCE;
-  const dt = t - t1;
-  const slide = (1 - Math.exp(-FRICTION * dt)) / FRICTION;
-  const [x, , z] = keep(x1 + vx * 0.6 * slide, z1 + vz * 0.6 * slide);
-  return [x, Math.max(FLOOR, FLOOR + up * dt - 0.5 * GRAVITY * dt * dt), z];
-}
-
 export type PhaseName =
   "windup" | "loop" | "landing" | "fizzle" | "rest" | "gone";
 
@@ -120,7 +105,7 @@ export interface Schedule {
   local: number;
   /** For "loop": 0, 1 or 2. */
   level: 0 | 1 | 2;
-  /** When the loop ends (landing or fizzle starts), once known. */
+  /** When the wait ends (landing or fizzle starts), once known. */
   exitAt: number | null;
   landingEndsAt: number | null;
 }
@@ -131,7 +116,7 @@ function levelAt(time: number): 0 | 1 | 2 {
   return 0;
 }
 
-/** The loop ends at the first cycle boundary after both the reply and the minimum dwell. */
+/** Keyframed props leave their wait loop at the first cycle boundary after the reply. */
 export function exitTime(effect: DiceEffect, readyAt: number): number {
   const w = effect.windup.duration;
   const p = effect.loops[0].duration;
@@ -139,7 +124,12 @@ export function exitTime(effect: DiceEffect, readyAt: number): number {
   return w + Math.ceil((earliest - w) / p - 1e-9) * p;
 }
 
-export function schedule(effect: DiceEffect, th: Throw, t: number): Schedule {
+/** The props' timeline: windup, a wait loop, then the landing or fizzle. */
+export function keyframeSchedule(
+  effect: DiceEffect,
+  th: Throw,
+  t: number,
+): Schedule {
   const w = effect.windup.duration;
   const p = effect.loops[0].duration;
   const ready = th.faces && th.resultAt !== null ? th.resultAt : th.failedAt;
@@ -158,6 +148,12 @@ export function schedule(effect: DiceEffect, th: Throw, t: number): Schedule {
   if (landingEndsAt !== null && t < landingEndsAt)
     return { ...base, phase, local: (t - exitAt) / endPhase.duration };
   return { ...base, phase: phase === "landing" ? "rest" : "gone", local: 1 };
+}
+
+export function schedule(effect: DiceEffect, th: Throw, t: number): Schedule {
+  const plan = planFor(effect, th, t);
+  if (physicsOnly(effect)) return plannedSchedule(plan, th, t, ESCALATE_AT);
+  return heldSchedule(keyframeSchedule(effect, th, t), plan, t);
 }
 
 const EASE: Record<Ease, (x: number) => number> = {
@@ -200,44 +196,19 @@ export interface NodePose {
   rotation: Quat;
   scale: number;
   opacity: number;
-  /** True when a track in the current phase placed this node (used for shadows). */
+  /** True when a track in the current phase placed this node. */
   animated: boolean;
 }
 
 const ZERO: Vec3 = [0, 0, 0];
 
-/** Where a die came down at the end of a ballistic windup. */
-export function dropPoint(effect: DiceEffect, th: Throw, die: 0 | 1): Vec3 {
-  const g = th.grab ?? DEFAULT_GRAB;
-  return ballistic(g.at[die], g.vel[die], effect.windup.duration / 1000);
-}
-
-/** Resolves keys given relative to the grab or drop point into absolute positions. */
-function anchored(
-  effect: DiceEffect,
-  keys: Key<Vec3>[],
-  th: Throw,
-  die: 0 | 1,
-): Key<Vec3>[] {
-  if (!keys.some((k) => k.anchor)) return keys;
-  const g = th.grab ?? DEFAULT_GRAB;
-  return keys.map((k) => {
-    if (!k.anchor) return k;
-    const a =
-      k.anchor === "grab" ? clampHeld(g.at[die]) : dropPoint(effect, th, die);
-    return { ...k, v: [a[0] + k.v[0], a[1] + k.v[1], a[2] + k.v[2]] };
-  });
-}
-
+/** A prop's pose from its keyframes. */
 function pose(
   effect: DiceEffect,
   phase: Phase | null,
   local: number,
   node: NodeName,
-  th: Throw,
 ): NodePose {
-  const energy = th.energy;
-  const die = node === "die0" ? 0 : node === "die1" ? 1 : -1;
   const base = effect.base[node] ?? {};
   const track: NodeTrack | undefined = phase?.tracks.find(
     (tr) => tr.node === node,
@@ -246,28 +217,7 @@ function pose(
   let euler = base.rotation ?? ZERO;
   let scale = base.scale ?? 1;
   let opacity = base.opacity ?? 1;
-  if (track?.ballistic && die >= 0 && phase) {
-    const g = th.grab ?? DEFAULT_GRAB;
-    position = ballistic(
-      g.at[die as 0 | 1],
-      g.vel[die as 0 | 1],
-      (local * phase.duration) / 1000,
-    );
-  } else if (track?.position) {
-    const keys =
-      die >= 0
-        ? anchored(effect, track.position, th, die as 0 | 1)
-        : track.position;
-    position = sampleKeys(keys, local, lerpVec);
-    if (track.energy) {
-      const restY = base.position?.[1] ?? 0.5;
-      position = [
-        position[0],
-        restY + (position[1] - restY) * energy,
-        position[2],
-      ];
-    }
-  }
+  if (track?.position) position = sampleKeys(track.position, local, lerpVec);
   if (track?.rotation) euler = sampleKeys(track.rotation, local, lerpVec);
   if (track?.scale) scale = sampleKeys(track.scale, local, lerp);
   if (track?.opacity) opacity = sampleKeys(track.opacity, local, lerp);
@@ -285,19 +235,11 @@ function pose(
 export interface Frame {
   schedule: Schedule;
   nodes: Record<NodeName, NodePose>;
-  /** Final orientation of each die: outer(t) · S(t). */
+  /** Final orientation of each die: its physical turn · S (the steering, MD-0010). */
   dice: [Quat, Quat];
 }
 
-const NODES: NodeName[] = [
-  "die0",
-  "die1",
-  "cup",
-  "spoon",
-  "rune",
-  "shadow0",
-  "shadow1",
-];
+const PROPS: NodeName[] = ["cup", "spoon", "rune", "shadow0", "shadow1"];
 
 function phaseFor(effect: DiceEffect, s: Schedule): Phase | null {
   switch (s.phase) {
@@ -314,36 +256,35 @@ function phaseFor(effect: DiceEffect, s: Schedule): Phase | null {
   }
 }
 
-/** The steering rotation S for one die (MD-0010). */
-function steer(effect: DiceEffect, th: Throw, s: Schedule, die: 0 | 1): Quat {
-  const r = rng(th.seed * 31 + die * 7 + 1);
-  const guess = th.from
-    ? mul(fromEulerDeg([0, REST_YAW[die], 0]), orientationFor(th.from[die], 0))
-    : orientationFor((1 + Math.floor(r() * 6)) as Face, Math.floor(r() * 4));
-  if (!th.faces || (s.phase !== "landing" && s.phase !== "rest")) return guess;
-  const target = orientationFor(th.faces[die], 0);
-  if (s.phase === "rest" || effect.steering !== "spinSwap") return target;
-  // Spin-swap: blend while the die still spins too fast to read.
-  const w = Math.min(1, s.local / 0.3);
-  return slerp(guess, target, w * w * (3 - 2 * w));
-}
-
 export function sample(effect: DiceEffect, th: Throw, t: number): Frame {
   const s = schedule(effect, th, t);
   const phase = phaseFor(effect, s);
+  const plan = planFor(effect, th, t);
   const nodes = {} as Record<NodeName, NodePose>;
-  for (const n of NODES) nodes[n] = pose(effect, phase, s.local, n, th);
-  const dice: [Quat, Quat] = [
-    mul(nodes.die0.rotation, steer(effect, th, s, 0)),
-    mul(nodes.die1.rotation, steer(effect, th, s, 1)),
-  ];
-  // Contact: over the felt, the die's lowest point never goes below it, whatever its tilt.
-  for (const i of [0, 1] as const) {
-    const n = nodes[i ? "die1" : "die0"];
-    const floor = restHeight(dice[i], n.scale);
-    const [x, y, z] = n.position;
-    if (y < floor && Math.hypot(x, z) < TRAY_RADIUS) n.position = [x, floor, z];
+  for (const n of PROPS) {
+    const p = pose(effect, phase, s.local, n);
+    // Props stand where the dice are (the cup over them, the spoon in front, the ring below).
+    const o = plan.propOffset;
+    nodes[n] = {
+      ...p,
+      position: [
+        p.position[0] + o[0],
+        p.position[1] + o[1],
+        p.position[2] + o[2],
+      ],
+    };
   }
+  const dice = [0, 1].map((i) => {
+    const d = dieAt(plan.dice[i as 0 | 1], t);
+    nodes[i ? "die1" : "die0"] = {
+      position: d.p,
+      rotation: d.q,
+      scale: 1,
+      opacity: d.opacity,
+      animated: true,
+    };
+    return d.drawn;
+  }) as [Quat, Quat];
   return { schedule: s, nodes, dice };
 }
 
@@ -358,7 +299,7 @@ export interface TimedBurst extends Burst {
   atMs: number;
 }
 
-/** Cues that fall in (from, to], in order. Loop cues repeat every cycle. */
+/** Cues that fall in (from, to], in order: the props' keyframed cues and the dice's contacts. */
 export function cuesBetween(
   effect: DiceEffect,
   th: Throw,
@@ -366,6 +307,12 @@ export function cuesBetween(
   to: number,
 ): TimedCue[] {
   const out: TimedCue[] = [];
+  for (const c of planFor(effect, th, to).cues)
+    if (c.at > from && c.at <= to) out.push(c);
+  if (physicsOnly(effect)) {
+    if (from < 0 && to >= 0) out.push({ at: 0, name: "toss", level: 0 });
+    return out.sort((a, b) => a.at - b.at);
+  }
   const w = effect.windup.duration;
   const p = effect.loops[0].duration;
   const push = (
@@ -380,7 +327,7 @@ export function cuesBetween(
     }
   };
   push(effect.windup.cues, 0, w, 0);
-  const sEnd = schedule(effect, th, to);
+  const sEnd = keyframeSchedule(effect, th, to);
   const loopEnd = sEnd.exitAt ?? to;
   for (
     let c = Math.max(0, Math.floor((from - w) / p));
@@ -405,12 +352,19 @@ export function burstsBetween(
   from: number,
   to: number,
 ): TimedBurst[] {
-  const s = schedule(effect, th, to);
+  if (physicsOnly(effect)) return [];
+  const s = keyframeSchedule(effect, th, to);
+  const o = planFor(effect, th, to).propOffset;
   const out: TimedBurst[] = [];
   const add = (phase: Phase, start: number) => {
     for (const b of phase.bursts ?? []) {
       const atMs = start + b.t * phase.duration;
-      if (atMs > from && atMs <= to) out.push({ ...b, at3: b.at, atMs });
+      if (atMs > from && atMs <= to)
+        out.push({
+          ...b,
+          at3: [b.at[0] + o[0], b.at[1] + o[1], b.at[2] + o[2]],
+          atMs,
+        });
     }
   };
   add(effect.windup, 0);

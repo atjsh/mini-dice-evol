@@ -75,8 +75,10 @@ Order states: an opened ticket goes `OPENED` → `COMMITTED`. A choice goes `SUB
 | **Card**, **bubble** | A result from the game (card, left) and the player's own action (bubble, right) in the feed. The "…" bubble is the game typing. | message | |
 | **Layer** | One of the client's three kinds of state: confirmed, opened, pending ([MD-0002](proposals/0002-player-api.md#what-the-client-keeps)). | | |
 | **Throw effect** | How a throw looks: one of five at launch, or Random. Chosen per device. | | |
-| **Wait loop** | The part of a throw that repeats until Intake's reply arrives. | | |
-| **Steering** | Choosing the die's orientation so the server's face lands on top: hidden, off-screen or spin-swap. | | |
+| **Wait loop** | What a throw does until Intake's reply arrives: thrown dice keep tumbling (then leave the table), props keep moving (the cup slides, the dice hover or stay out of sight). | | |
+| **Throw plan** | A throw's motion, planned once per throw state from the seed, where the dice lay, the release and the reply: flights and contacts for each die ([MD-0010](proposals/0010-dice-and-the-throw.md#real-dice)). | | |
+| **Contact** | A die touching the felt, the rim or the other die: the only moment its velocity or spin may change. | | |
+| **Steering** | The turn `S` (one of the cube's 24) that puts the server's face on top, switched once, instantly, while the die is out of sight or spinning too fast to read. It changes which pips are where, never the die's shape. | | |
 | **Device tier** | T0 to T3: how much the dice stage draws on this device. T0 is 2D. | | |
 | **Debug display** | Per-card chips with layer, order state and timings. Off by default. | | |
 | **Catalog** | `i18n/<locale>.json`: every sentence of the game, in ICU MessageFormat. | | |

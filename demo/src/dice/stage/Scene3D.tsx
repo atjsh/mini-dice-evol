@@ -31,7 +31,15 @@ import type { ThrowController } from "../controller.ts";
 import { REST, REST_YAW, TRAY_RADIUS, type DiceEffect } from "../effect.ts";
 import { EFFECTS } from "../effects/index.ts";
 import { orientationFor, type Face } from "../faces.ts";
-import { fromEulerDeg, mul, rotate, type Quat } from "../math.ts";
+import {
+  axisAngle,
+  fromEulerDeg,
+  mul,
+  rotate,
+  type Quat,
+  type Vec3,
+} from "../math.ts";
+import type { Pose } from "../physics/plan.ts";
 import { rng } from "../random.ts";
 import {
   burstsBetween,
@@ -65,6 +73,8 @@ interface Props {
   controller: ThrowController;
   tier: Exclude<Tier, 0>;
   restFaces: [Face, Face];
+  /** Where the dice lie (after a physical throw), drawn while no throw plays. */
+  rest?: [Pose, Pose] | null;
   onCue: (name: string, level: number) => void;
   onStats?: (s: StageStats) => void;
   /** Freeze the throw at this many ms after the gesture (golden frames, screenshots). */
@@ -266,6 +276,7 @@ interface DriverArgs {
   camera: Camera;
   onCue: (name: string, level: number) => void;
   restFaces: [Face, Face];
+  rest?: [Pose, Pose] | null;
   cap: number;
   frozenAt?: number;
   hold?: RefObject<HoldState>;
@@ -283,6 +294,7 @@ function runDriver({
   camera,
   onCue,
   restFaces,
+  rest,
   cap,
   frozenAt,
   hold,
@@ -302,10 +314,11 @@ function runDriver({
     let opacity = 1;
     for (const i of [0, 1] as const) {
       const node = f ? f.nodes[i ? "die1" : "die0"] : null;
-      const pos = node?.position ?? REST[i];
+      const pos = node?.position ?? rest?.[i]?.p ?? REST[i];
       const rot = f
         ? f.dice[i]
-        : mul(fromEulerDeg([0, REST_YAW[i], 0]), orientationFor(restFaces[i]));
+        : (rest?.[i]?.q ??
+          mul(fromEulerDeg([0, REST_YAW[i], 0]), orientationFor(restFaces[i])));
       const op = node?.opacity ?? 1;
       const sc = node?.scale ?? 1;
       if (op < 0.02) {
@@ -369,26 +382,63 @@ function runDriver({
   const hit = new Vector3();
   let wasHeld = false;
 
-  /** Grab & Drop: float the dice under the pointer and measure how fast they move. */
+  /**
+   * Grab & Drop: the held dice follow the pointer on a spring (they lag, and rise from where
+   * they lay), lean into the motion, and sway a little. What the spring does is what they
+   * are let go with.
+   */
   const holdFrame = (h: HoldState, now: number) => {
+    const base = ([0, 1] as const).map((i) => ({
+      p: rest?.[i]?.p ?? REST[i],
+      q:
+        rest?.[i]?.q ??
+        mul(fromEulerDeg([0, REST_YAW[i], 0]), orientationFor(restFaces[i])),
+    }));
+    if (h.last === 0 || !h.at) {
+      h.at = [[...base[0]!.p], [...base[1]!.p]] as [Vec3, Vec3];
+      h.vel = [
+        [0, 0, 0],
+        [0, 0, 0],
+      ];
+      h.last = now;
+    }
     ndc.set(h.ndc[0], h.ndc[1]);
     ray.setFromCamera(ndc, camera);
-    if (!ray.ray.intersectPlane(plane, hit)) return;
-    const c = clampHeld([hit.x, HOLD_Y, hit.z]);
-    h.samples.push({ t: now, p: c });
-    while (h.samples.length > 2 && now - h.samples[0]!.t > 100)
-      h.samples.shift();
-    const first = h.samples[0]!;
-    const dt = (now - first.t) / 1000;
-    h.vel =
-      dt > 0.008
-        ? [(c[0] - first.p[0]) / dt, 0, (c[2] - first.p[2]) / dt]
-        : [0, 0, 0];
-    const bob = Math.sin(now / 160) * 0.05;
-    h.at = [
-      clampHeld([c[0] - 0.78, HOLD_Y + bob, c[2] + 0.05]),
-      clampHeld([c[0] + 0.78, HOLD_Y + 0.1 - bob, c[2] - 0.05]),
-    ];
+    const c = ray.ray.intersectPlane(plane, hit)
+      ? clampHeld([hit.x, HOLD_Y, hit.z])
+      : clampHeld([0, HOLD_Y, 0]);
+    const dt = Math.min(0.05, Math.max(0, (now - h.last) / 1000));
+    h.last = now;
+    // Critically damped (a touch under): ω 16 rad/s settles in about a quarter second.
+    const w = 16;
+    const zeta = 0.85;
+    const steps = Math.max(1, Math.ceil(dt / 0.004));
+    for (const i of [0, 1] as const) {
+      const sway = Math.sin(now / (170 + i * 37) + i) * 0.06;
+      const target: Vec3 = [
+        c[0] + (i ? 0.78 : -0.78),
+        c[1] + sway,
+        c[2] + (i ? -0.05 : 0.05),
+      ];
+      const p = h.at[i];
+      const v = h.vel[i];
+      for (let k = 0; k < steps; k++) {
+        const d = dt / steps;
+        for (const a of [0, 1, 2] as const) {
+          v[a] += (w * w * (target[a] - p[a]) - 2 * zeta * w * v[a]) * d;
+          p[a] += v[a] * d;
+        }
+      }
+    }
+    // Leaning into the motion: the top tips the way it moves (up to about 25°).
+    const rot = [0, 1].map((i) => {
+      const v = h.vel[i]!;
+      const sp = Math.hypot(v[0], v[2]);
+      if (sp < 1e-3) return base[i]!.q;
+      const lean = Math.min(0.45, sp * 0.06);
+      return mul(axisAngle([v[2] / sp, 0, -v[0] / sp], lean), base[i]!.q);
+    }) as [Quat, Quat];
+    h.rot = rot;
     const held: Throw = {
       seed: 1,
       energy: 1,
@@ -396,17 +446,12 @@ function runDriver({
       faces: null,
       failedAt: null,
       from: restFaces,
-      grab: {
-        at: h.at,
-        vel: [
-          [0, 0, 0],
-          [0, 0, 0],
-        ],
-      },
+      rest: rest ?? undefined,
+      releasedAt: null,
+      grab: { at: h.at, vel: h.vel, rot },
     };
     apply(sample(EFFECTS.grabDrop, held, 0), EFFECTS.grabDrop);
   };
-
   const tick = () => {
     const c = controller.state;
     const now =
@@ -414,8 +459,10 @@ function runDriver({
     let render = false;
     const h = hold?.current;
     const throwing = c?.status === "throwing";
-    if (h?.active && !throwing) {
-      holdFrame(h, now);
+    const holding = Boolean(h?.active);
+    if (holding) {
+      // Held: the press has started the throw, but the dice are in the hand until let go.
+      holdFrame(h!, now);
       wasHeld = true;
       render = true;
     } else if (wasHeld && !throwing) {
@@ -429,7 +476,7 @@ function runDriver({
       lastT = 0;
       settled = false;
     }
-    if (c && !settled) {
+    if (c && !settled && !holding) {
       const t = now - c.startedAt;
       const effect = EFFECTS[c.effect];
       for (const cue of cuesBetween(effect, c.th, lastT, t))
@@ -512,6 +559,7 @@ function Stage({
   controller,
   tier,
   restFaces,
+  rest,
   onCue,
   onStats,
   frozenAt,
@@ -547,6 +595,7 @@ function Stage({
         camera,
         onCue,
         restFaces,
+        rest,
         cap: spec.particles,
         frozenAt,
         hold,
@@ -558,6 +607,7 @@ function Stage({
       camera,
       onCue,
       restFaces,
+      rest,
       spec.particles,
       frozenAt,
       hold,

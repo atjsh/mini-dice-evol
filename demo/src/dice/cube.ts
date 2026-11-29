@@ -41,20 +41,22 @@ export function restHeight(q: Quat, scale = 1): number {
 export const MAX_REACH = CORE * Math.sqrt(3) + ROUND;
 
 /**
- * How deep two dice overlap, by separating axes (0 when apart). The 15 axes of two boxes,
- * with the rounding added to each support, which is exact enough for dice this round.
+ * How deep two dice overlap, by separating axes, and along which axis (unit, from die 1
+ * towards die 2). Depth 0 when apart. The 15 axes of two boxes, with the rounding added to
+ * each support, which is exact enough for dice this round.
  */
-export function overlap(
+export function contact(
   c1: Vec3,
   q1: Quat,
   c2: Vec3,
   q2: Quat,
   s1 = 1,
   s2 = 1,
-): number {
+): { depth: number; axis: Vec3 } {
+  const none = { depth: 0, axis: [1, 0, 0] as Vec3 };
   const d: Vec3 = [c2[0] - c1[0], c2[1] - c1[1], c2[2] - c1[2]];
   const dist = Math.hypot(...d);
-  if (dist > MAX_REACH * (s1 + s2) + 1e-9) return 0;
+  if (dist > MAX_REACH * (s1 + s2) + 1e-9) return none;
   const a1 = axesOf(q1);
   const a2 = axesOf(q2);
   const cand: Vec3[] = [...a1, ...a2];
@@ -69,10 +71,47 @@ export function overlap(
       if (l > 1e-6) cand.push([c[0] / l, c[1] / l, c[2] / l]);
     }
   let min = Infinity;
+  let axis: Vec3 = none.axis;
   for (const L of cand) {
-    const p = reach(q1, L, s1) + reach(q2, L, s2) - Math.abs(dot(d, L));
-    if (p <= 0) return 0;
-    min = Math.min(min, p);
+    const along = dot(d, L);
+    const p = reach(q1, L, s1) + reach(q2, L, s2) - Math.abs(along);
+    if (p <= 0) return none;
+    if (p < min) {
+      min = p;
+      axis = along < 0 ? [-L[0], -L[1], -L[2]] : L;
+    }
   }
-  return min;
+  return { depth: min, axis };
+}
+
+/** How deep two dice overlap (0 when apart). */
+export function overlap(
+  c1: Vec3,
+  q1: Quat,
+  c2: Vec3,
+  q2: Quat,
+  s1 = 1,
+  s2 = 1,
+): number {
+  return contact(c1, q1, c2, q2, s1, s2).depth;
+}
+
+/**
+ * The die's farthest point in unit direction `d`. A face or edge almost square to `d` counts
+ * as square (its middle is the point), so a nearly flat landing does not pivot on a corner.
+ */
+export function supportPoint(c: Vec3, q: Quat, d: Vec3, flat = 0.09): Vec3 {
+  const out: Vec3 = [
+    c[0] + d[0] * ROUND,
+    c[1] + d[1] * ROUND,
+    c[2] + d[2] * ROUND,
+  ];
+  for (const a of axesOf(q)) {
+    const s = dot(a, d);
+    const k = Math.abs(s) < flat ? 0 : Math.sign(s) * CORE;
+    out[0] += a[0] * k;
+    out[1] += a[1] * k;
+    out[2] += a[2] * k;
+  }
+  return out;
 }

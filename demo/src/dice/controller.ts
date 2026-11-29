@@ -2,7 +2,8 @@ import { requestRoll } from "../mock/server.ts";
 import type { EffectId } from "./effect.ts";
 import { EFFECTS, pickRandom, type EffectChoice } from "./effects/index.ts";
 import type { Face } from "./faces.ts";
-import { schedule, type Grab, type Throw } from "./sampler.ts";
+import type { Pose } from "./physics/plan.ts";
+import { sample, schedule, type Grab, type Throw } from "./sampler.ts";
 
 export interface ActiveThrow {
   id: number;
@@ -21,8 +22,15 @@ export interface ThrowOptions {
   lowTier: boolean;
   /** The faces showing now. */
   from?: [Face, Face];
+  /** Where and how the dice lie now (after a physical throw, anywhere on the felt). */
+  rest?: [Pose, Pose];
   /** Grab & Drop: where the dice were let go and how fast they were moving. */
   grab?: Grab;
+  /**
+   * Grab & Drop: the press starts the throw (and sends the request); the dice stay in the
+   * hand until `release`.
+   */
+  held?: boolean;
 }
 
 type Listener = () => void;
@@ -94,7 +102,9 @@ export class ThrowController {
         faces: null,
         failedAt: null,
         from: opts.from,
+        rest: opts.rest,
         grab: opts.grab,
+        releasedAt: opts.held ? null : undefined,
       },
     };
     this.emit();
@@ -112,6 +122,20 @@ export class ThrowController {
     this.emit();
   }
 
+  /** Grab & Drop: the held dice are let go, where they are and as they move. */
+  release(grab: Grab) {
+    const c = this.current;
+    if (!c || c.status !== "throwing" || c.th.releasedAt !== null) return;
+    this.patch(c.id, { grab, releasedAt: performance.now() - c.startedAt });
+  }
+
+  /** When the dice left the hand (ms since the throw began), or null while held. */
+  released(): number | null {
+    const c = this.current;
+    if (!c) return null;
+    return c.th.releasedAt === undefined ? 0 : c.th.releasedAt;
+  }
+
   /** Shows a given throw without the server (frame captures and golden-frame tests). */
   show(effect: EffectId, th: Throw) {
     this.current = {
@@ -122,6 +146,20 @@ export class ThrowController {
       status: "throwing",
     };
     this.emit();
+  }
+
+  /** Where and how the dice lie after the current throw landed, or null. */
+  restPose(): [Pose, Pose] | null {
+    const c = this.current;
+    if (!c || c.status !== "landed") return null;
+    const effect = EFFECTS[c.effect];
+    const end = schedule(effect, c.th, Infinity).landingEndsAt;
+    if (end === null) return null;
+    const f = sample(effect, c.th, end + 1);
+    return [
+      { p: f.nodes.die0.position, q: f.dice[0] },
+      { p: f.nodes.die1.position, q: f.dice[1] },
+    ];
   }
 
   /** Called by the renderer every frame; finishes the throw once its landing has played. */

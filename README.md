@@ -46,7 +46,7 @@ What travels clear, signed or encrypted is in [MD-0002](proposals/0002-player-ap
 | [MD-0007](proposals/0007-two-device-sync.md) | Two-device sync | Awaiting review | MD-0002 | A player's devices exchange signed snapshots over WebRTC. |
 | [MD-0008](proposals/0008-activity-feed-and-push.md) | Activity feed and push | Awaiting review | MD-0001 | V1's activity records and push, extended to draw results. |
 | [MD-0009](proposals/0009-game-screen.md) | Game screen | Draft | MD-0002, MD-0010, MD-0011, MD-0012 | V1's layout, made playful, with a dice stage under the thumb. |
-| [MD-0010](proposals/0010-dice-and-the-throw.md) | Dice and the throw | Draft | MD-0005, MD-0009 | Swipe up, or pick the dice up and let go; five effects that always land on the server's faces. |
+| [MD-0010](proposals/0010-dice-and-the-throw.md) | Dice and the throw | Draft | MD-0005, MD-0009 | Real dice: thrown by swipe, or picked up and let go; they fly, bounce and settle, always on the server's faces. |
 | [MD-0011](proposals/0011-waiting-states.md) | Waiting states | Draft | MD-0002, MD-0005, MD-0006 | One "…" bubble for players; a debug display for developers. |
 | [MD-0012](proposals/0012-languages-and-currency.md) | Languages and currency | Draft | MD-0002, MD-0008 | ICU catalogs for four targets; units of $0.001 shown in the player's currency. |
 

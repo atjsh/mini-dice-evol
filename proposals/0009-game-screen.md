@@ -54,6 +54,7 @@ Two layers, both taken from what exists.
 | Game-surface element | V1 value |
 |---|---|
 | Surface | Black (`#000`); panels `#18181b` |
+| Dice tray | Green dealer felt (`#1f4a3a`) inside a raised wooden rim, on the black stage: added so the dice's shadows and bounces read (owner's choice, 2026-11-29). The dice are ivory with engraved pips ([MD-0010](0010-dice-and-the-throw.md#the-look)). |
 | Result cards | Zinc (`#3f3f46`), white text, rounded |
 | The player's own bubbles | Slate (`#1e293b`), on the right |
 | Roll button | Blue (`#1a5cff`); slate (`#64748b`) while rolling or locked. Now the label of the swipe target. |
@@ -99,6 +100,7 @@ The notification center and ranking keep v1's place in the menu; their procedure
 
 - 2026-11-29: First draft, with the live demo.
 - 2026-11-29: Revised after an independent consistency review against MD-0002, MD-0005, MD-0006 and MD-0008.
+- 2026-11-29: The dice stage gets a felt tray inside the black surface, for MD-0010's real-dice throws.
 
 ## References
 

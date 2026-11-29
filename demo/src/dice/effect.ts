@@ -13,11 +13,6 @@ export interface Key<T> {
   t: number;
   v: T;
   ease?: Ease;
-  /**
-   * For positions: `v` is an offset from where the die was grabbed ("grab") or where it
-   * came down after the fall ("drop"), which differ per throw (Grab & Drop).
-   */
-  anchor?: "grab" | "drop";
 }
 
 export type NodeName =
@@ -30,10 +25,6 @@ export interface NodeTrack {
   rotation?: Key<Vec3>[];
   scale?: Key<number>[];
   opacity?: Key<number>[];
-  /** Height above rest is multiplied by the throw's energy (0.7–1.3). */
-  energy?: boolean;
-  /** Position follows a gravity fall from the grab point with the release velocity. */
-  ballistic?: boolean;
 }
 
 /** A constant spin over the phase, applied after the node's rotation track. */
@@ -77,6 +68,12 @@ export interface DiceEffect {
   id: EffectId;
   /** The player holds the dice under a finger or the cursor before letting go (Grab & Drop). */
   held?: boolean;
+  /**
+   * How the dice move, as rigid bodies planned once per throw (MD-0010): `toss` throws them
+   * off the felt, `release` lets go of held dice, `hover` lifts them by magic and drops them,
+   * `cup` hides them under a cup, `spoon` flings them out of sight. Keyframes animate props.
+   */
+  physics?: "toss" | "release" | "hover" | "cup" | "spoon";
   cost: Cost;
   steering: Steering;
   props: Prop[];
@@ -102,8 +99,6 @@ export const REST: [Vec3, Vec3] = [
   [-0.78, 0.5, 0.1],
   [0.78, 0.5, -0.06],
 ];
-/** Dice kept this far apart (centre to centre) never touch, whatever way they are turned. */
-export const APART = 1.56;
 /** Radius of the felt inside the tray's rim. */
 export const TRAY_RADIUS = 3.6;
 export const REST_YAW: [number, number] = [18, -24];

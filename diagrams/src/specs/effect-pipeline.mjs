@@ -12,16 +12,16 @@ export default function build() {
     name: 'effect-pipeline',
     width: 1500,
     height: 560,
-    title: 'Dice effects · one data file, three runtimes',
-    subtitle: 'An effect is data. Each platform samples it with the same pure function and the same random numbers, then checks golden frames.',
-    desc: 'Effect data and glTF assets feed a pure sampler implemented on web, Apple and Android; conformance tests and golden frames check that all three agree.',
+    title: 'Dice effects · one data file, one planner, three runtimes',
+    subtitle: 'An effect is data. Each platform plans the throw with the same rigid-body planner and the same random numbers, then samples it and checks golden frames.',
+    desc: 'Effect data and glTF assets feed a rigid-body planner and a pure sampler implemented on web, Apple and Android; conformance tests and golden frames check that all three agree.',
   });
-  box(d, 40, 120, 300, 150, 'dice_effect.proto', ['phases · keyframe tracks', 'whole-turn spins · cues · bursts', 'landing steering: hidden,', 'off-screen, spin-swap']);
+  box(d, 40, 120, 300, 150, 'dice_effect.proto', ['how the dice move: toss, release,', 'hover, cup, spoon', 'prop keyframes · cues · bursts']);
   box(d, 40, 300, 300, 110, 'Assets', ['one die (glTF, atlas, matcap)', 'small props per effect']);
   d.arrow([[340, 195], [470, 195]], { label: 'buf generate', at: 0.5 });
   d.arrow([[340, 355], [400, 355], [400, 215], [470, 215]], {});
 
-  box(d, 470, 120, 330, 200, 'Sampler', ['pose = f(effect, t, seed)', 'die = outer(t) · S', 'S: one of 24 orientations', 'Mulberry32, integer-only', 'no state between frames'], { stroke: C.data, fill: '#E8F1FB' });
+  box(d, 470, 120, 330, 200, 'Planner + sampler', ['flights, contacts, settling', 'plan = f(effect, seed, rest, reply)', 'die = q(t) · S, S one of 24 turns,', 'switched out of sight or in a blur', 'Mulberry32 · pure per frame'], { stroke: C.data, fill: '#E8F1FB' });
 
   const rt = [
     ['Web', 'react-three-fiber · three.js', 'react', 140],
@@ -35,7 +35,7 @@ export default function build() {
     d.text(994, y + 26, sub, { size: 12.5, fill: C.muted });
     d.arrow([[800, 220], [860, 220], [860, y + 16], [926, y + 16]], { color: C.data });
   }
-  box(d, 1270, 150, 200, 260, 'Checks', ['all 36 face pairs', 'every reply time', 'no jump at joins', 'golden frames from', '#/frames, compared', 'per platform'], { stroke: C.good, fill: '#E6F4EA' });
+  box(d, 1270, 150, 200, 260, 'Checks', ['all 36 face pairs', 'every reply time', 'no sinking, no overlap', 'gravity-only flight', 'golden frames from', '#/frames, per platform'], { stroke: C.good, fill: '#E6F4EA' });
   d.arrow([[1230, 290], [1266, 290]], { color: C.good });
   d.text(40, 470, 'The demo implements the web runtime and the checks: demo/src/dice/ and demo/tests/dice.test.ts.', { size: 12.5, fill: C.muted });
   d.height = 500;
