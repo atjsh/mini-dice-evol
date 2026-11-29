@@ -1,8 +1,12 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import {
+  BackSide,
+  BoxGeometry,
   BufferAttribute,
+  CircleGeometry,
   DoubleSide,
+  InstancedBufferAttribute,
   InstancedMesh,
   LatheGeometry,
   Matrix4,
@@ -21,12 +25,13 @@ import {
   type Mesh,
 } from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 import type { ThrowController } from "../controller.ts";
-import { REST, REST_YAW, type DiceEffect } from "../effect.ts";
+import { REST, REST_YAW, TRAY_RADIUS, type DiceEffect } from "../effect.ts";
 import { EFFECTS } from "../effects/index.ts";
 import { orientationFor, type Face } from "../faces.ts";
-import { fromEulerDeg, mul, type Quat } from "../math.ts";
+import { fromEulerDeg, mul, rotate, type Quat } from "../math.ts";
 import { rng } from "../random.ts";
 import {
   burstsBetween,
@@ -39,7 +44,17 @@ import {
 import { TIERS, type Tier } from "../tier.ts";
 import { HOLD_Y, type HoldState } from "./hold.ts";
 import { blobShadow } from "./shadow.ts";
-import { blob, dieAtlas, matcap, runeRing } from "./textures.ts";
+import {
+  dieAtlas,
+  dieBump,
+  feltTex,
+  matcap,
+  runeRing,
+  shadowTex,
+} from "./textures.ts";
+
+/** Dealer felt inside the black stage (MD-0009, owner's choice). */
+export const FELT = "#1f4a3a";
 
 export interface StageStats {
   fps: number;
@@ -82,9 +97,72 @@ function atlasBox(): RoundedBoxGeometry {
 }
 
 const tmp = new Object3D();
+const up = new Vector3(0, 1, 0);
 const q3 = new Quaternion();
 const hidden = new Matrix4().makeScale(0, 0, 0);
 const toThree = (q: Quat) => q3.set(q[0], q[1], q[2], q[3]);
+
+/** An open bowl: unit radius, 0.5 deep, with a rolled lip that catches the light. */
+function bowl(): LatheGeometry {
+  return new LatheGeometry(
+    [
+      [0, 0],
+      [0.4, 0.03],
+      [0.68, 0.1],
+      [0.86, 0.22],
+      [0.96, 0.36],
+      [1, 0.5],
+      [1.06, 0.55],
+      [1.11, 0.52],
+    ].map(([r, y]) => new Vector2(r, y)),
+    28,
+  );
+}
+
+/** One shadow quad per die, with a per-die strength (`alpha`) the renderer writes each frame. */
+function shadowPlane() {
+  const g = new PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  g.setAttribute("alpha", new InstancedBufferAttribute(new Float32Array(2), 1));
+  return g;
+}
+
+function shadowMaterial() {
+  const m = new MeshBasicMaterial({
+    map: shadowTex(),
+    transparent: true,
+    depthWrite: false,
+  });
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nattribute float alpha;\nvarying float vAlpha;",
+      )
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nvAlpha = alpha;",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vAlpha;")
+      .replace(
+        "vec4 diffuseColor = vec4( diffuse, opacity );",
+        "vec4 diffuseColor = vec4( diffuse, opacity * vAlpha );",
+      );
+  };
+  return m;
+}
+
+/** Hinge, arm and the bowl's outside, merged into one geometry (one draw). */
+function spoonOutside() {
+  const parts = [
+    new BoxGeometry(0.6, 0.16, 0.3).translate(0, -0.02, 0),
+    new BoxGeometry(0.26, 0.08, 0.6).translate(0, 0.02, 0.4),
+    bowl().scale(1.6, 1, 1).translate(0, -0.06, 1.55),
+  ].map((g) => g.toNonIndexed());
+  const merged = mergeGeometries(parts)!;
+  for (const g of parts) g.dispose();
+  return merged;
+}
 
 function makeAssets() {
   const mc = matcap();
@@ -93,13 +171,32 @@ function makeAssets() {
     dieMat: new MeshMatcapMaterial({
       matcap: mc,
       map: dieAtlas(),
+      // The pips are sunk into the faces.
+      bumpMap: dieBump(),
+      bumpScale: 3,
       transparent: true,
     }),
-    shadowGeo: new PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
-    shadowMat: new MeshBasicMaterial({
-      map: blob(),
-      transparent: true,
-      depthWrite: false,
+    shadowGeo: shadowPlane(),
+    shadowMat: shadowMaterial(),
+    feltGeo: new CircleGeometry(TRAY_RADIUS, 72).rotateX(-Math.PI / 2),
+    feltMat: new MeshBasicMaterial({ map: feltTex(FELT) }),
+    // The tray's raised rim: the wall dice bounce off.
+    rimGeo: new LatheGeometry(
+      [
+        [TRAY_RADIUS, 0],
+        [TRAY_RADIUS, 0.4],
+        [TRAY_RADIUS + 0.04, 0.5],
+        [TRAY_RADIUS + 0.13, 0.55],
+        [TRAY_RADIUS + 0.24, 0.52],
+        [TRAY_RADIUS + 0.31, 0.42],
+        [TRAY_RADIUS + 0.32, 0],
+      ].map(([r, y]) => new Vector2(r, y)),
+      96,
+    ),
+    rimMat: new MeshMatcapMaterial({
+      matcap: mc,
+      color: "#6b452b",
+      side: DoubleSide,
     }),
     // A dice cup, mouth down: a tapered wall with a lip, open at the bottom. Its origin is
     // the mouth, on the felt. Inner radius 1.6 at die-top height, so both dice fit whatever
@@ -125,10 +222,14 @@ function makeAssets() {
       transparent: true,
       side: DoubleSide,
     }),
-    woodMat: new MeshMatcapMaterial({
+    // The spoon in two draws: its outside (hinge, arm, bowl) and the darker inside of the bowl.
+    spoonGeo: spoonOutside(),
+    spoonInGeo: bowl().scale(1.6, 1, 1).translate(0, -0.06, 1.55),
+    woodMat: new MeshMatcapMaterial({ matcap: mc, color: "#c58444" }),
+    woodInMat: new MeshMatcapMaterial({
       matcap: mc,
-      color: "#c07a3a",
-      side: DoubleSide,
+      color: "#8d5326",
+      side: BackSide,
     }),
     runeGeo: new RingGeometry(0.05, 1, 64),
     runeMat: new MeshBasicMaterial({
@@ -139,18 +240,6 @@ function makeAssets() {
     }),
     // Turned once to face the fixed camera.
     sparkGeo: new PlaneGeometry(0.11, 0.11).rotateX(-0.87),
-    // An open, shallow bowl (unit radius, 0.42 deep), stretched to hold both dice.
-    bowlGeo: new LatheGeometry(
-      [
-        [0, 0],
-        [0.4, 0.02],
-        [0.7, 0.08],
-        [0.88, 0.18],
-        [0.97, 0.3],
-        [1, 0.42],
-      ].map(([r, y]) => new Vector2(r, y)),
-      28,
-    ),
     sparkMat: new MeshBasicMaterial({
       color: "#ffffff",
       transparent: true,
@@ -207,6 +296,9 @@ function runDriver({
     const d = refs.dice.current;
     const s = refs.shadows.current;
     if (!d || !s) return;
+    const alpha = assets.shadowGeo.getAttribute(
+      "alpha",
+    ) as InstancedBufferAttribute;
     let opacity = 1;
     for (const i of [0, 1] as const) {
       const node = f ? f.nodes[i ? "die1" : "die0"] : null;
@@ -231,18 +323,24 @@ function runDriver({
       if (sn?.animated) {
         tmp.position.set(sn.position[0], 0.012, sn.position[2]);
         tmp.scale.setScalar(1.3 * sn.scale);
+        alpha.setX(i, sn.opacity);
       } else {
         const b = blobShadow(pos, op, sc);
         tmp.position.set(b.x, 0.012, b.z);
-        tmp.scale.setScalar(b.size);
+        tmp.scale.setScalar(b.alpha > 0.002 ? b.size : 0);
+        alpha.setX(i, b.alpha);
       }
-      tmp.quaternion.identity();
+      // Square to the die: turned with its most level local axis.
+      const ax = [rotate(rot, [1, 0, 0]), rotate(rot, [0, 0, 1])];
+      const a = Math.abs(ax[0]![1]) < Math.abs(ax[1]![1]) ? ax[0]! : ax[1]!;
+      tmp.quaternion.setFromAxisAngle(up, Math.atan2(-a[2], a[0]));
       tmp.updateMatrix();
       s.setMatrixAt(i, tmp.matrix);
     }
     assets.dieMat.opacity = opacity;
     d.instanceMatrix.needsUpdate = true;
     s.instanceMatrix.needsUpdate = true;
+    alpha.needsUpdate = true;
 
     const placeProp = (
       obj: Object3D | null,
@@ -469,14 +567,8 @@ function Stage({
   return (
     <>
       <color attach="background" args={["#000000"]} />
-      <mesh rotation-x={-Math.PI / 2} position-y={-0.001}>
-        <circleGeometry args={[3.7, 48]} />
-        <meshBasicMaterial color="#18181b" />
-      </mesh>
-      <mesh rotation-x={-Math.PI / 2}>
-        <ringGeometry args={[3.6, 3.78, 48]} />
-        <meshBasicMaterial color="#3f3f46" />
-      </mesh>
+      <mesh geometry={assets.feltGeo} material={assets.feltMat} />
+      <mesh geometry={assets.rimGeo} material={assets.rimMat} />
       <instancedMesh
         ref={shadows}
         args={[assets.shadowGeo, assets.shadowMat, 2]}
@@ -504,18 +596,8 @@ function Stage({
       />
       {/* A catapult spoon: hinged on the felt, its bowl towards the player. */}
       <group ref={spoon} visible={false}>
-        <mesh position={[0, -0.02, 0]} material={assets.woodMat}>
-          <boxGeometry args={[0.6, 0.16, 0.3]} />
-        </mesh>
-        <mesh position={[0, 0.02, 0.4]} material={assets.woodMat}>
-          <boxGeometry args={[0.26, 0.08, 0.6]} />
-        </mesh>
-        <mesh
-          position={[0, -0.06, 1.55]}
-          scale={[1.6, 1, 1]}
-          geometry={assets.bowlGeo}
-          material={assets.woodMat}
-        />
+        <mesh geometry={assets.spoonGeo} material={assets.woodMat} />
+        <mesh geometry={assets.spoonInGeo} material={assets.woodInMat} />
       </group>
       {/* The rune ring lies on the felt; its animated turn is about the vertical. */}
       <group ref={rune} visible={false}>

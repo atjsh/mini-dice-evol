@@ -50,29 +50,41 @@ export function dieAtlas(size = 256): CanvasTexture {
   ATLAS_ORDER.forEach((face, i) => {
     const x = (i % 3) * size;
     const y = Math.floor(i / 3) * size;
-    const grad = g.createLinearGradient(x, y, x + size, y + size);
-    grad.addColorStop(0, "#fffdf8");
-    grad.addColorStop(1, "#f3e9da");
+    // Warm ivory, slightly darker towards the edges where the rounding turns away.
+    const grad = g.createRadialGradient(
+      x + size * 0.45,
+      y + size * 0.42,
+      size * 0.1,
+      x + size / 2,
+      y + size / 2,
+      size * 0.75,
+    );
+    grad.addColorStop(0, "#fffdf7");
+    grad.addColorStop(1, "#efe7d8");
     g.fillStyle = grad;
     g.fillRect(x, y, size, size);
     const red = face === 1;
     for (const [px, py] of PIPS[face]!) {
+      const cx = x + px * size;
+      const cy = y + py * size;
       const r = size * (red ? 0.12 : 0.085);
-      // Engraved look: a dark rim and a soft inner shade.
+      // Engraved, lit from the top left: a dark hollow whose lower-right inner wall
+      // catches the light as a thin crescent.
+      g.save();
       g.beginPath();
-      g.arc(x + px * size, y + py * size, r, 0, Math.PI * 2);
-      g.fillStyle = red ? "#e8473c" : "#2a2338";
+      g.arc(cx, cy, r, 0, Math.PI * 2);
+      g.clip();
+      g.fillStyle = red ? "#a3221b" : "#141418";
+      g.fillRect(cx - r, cy - r, 2 * r, 2 * r);
+      g.beginPath();
+      g.arc(cx + r * 0.22, cy + r * 0.24, r, 0, Math.PI * 2);
+      g.fillStyle = red ? "#e2483d" : "#4b4a52";
       g.fill();
       g.beginPath();
-      g.arc(
-        x + px * size + r * 0.18,
-        y + py * size + r * 0.2,
-        r * 0.72,
-        0,
-        Math.PI * 2,
-      );
-      g.fillStyle = red ? "#ff7a6e" : "#4a4060";
+      g.arc(cx + r * 0.06, cy + r * 0.07, r * 0.92, 0, Math.PI * 2);
+      g.fillStyle = red ? "#c22e25" : "#1d1d22";
       g.fill();
+      g.restore();
     }
   });
   const tex = new CanvasTexture(c);
@@ -82,23 +94,54 @@ export function dieAtlas(size = 256): CanvasTexture {
   return tex;
 }
 
-/** A soft studio matcap, so the dice look lit without lights or shadows. */
+/** Height of each face for the bump map: flat ivory, with the pips sunk into it. */
+export function dieBump(size = 256): CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = size * 3;
+  c.height = size * 2;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#ffffff";
+  g.fillRect(0, 0, c.width, c.height);
+  ATLAS_ORDER.forEach((face, i) => {
+    const x = (i % 3) * size;
+    const y = Math.floor(i / 3) * size;
+    const red = face === 1;
+    for (const [px, py] of PIPS[face]!) {
+      const cx = x + px * size;
+      const cy = y + py * size;
+      const r = size * (red ? 0.12 : 0.085);
+      const grad = g.createRadialGradient(cx, cy, 0, cx, cy, r * 1.08);
+      grad.addColorStop(0, "#000000");
+      grad.addColorStop(0.7, "#202020");
+      grad.addColorStop(0.92, "#9a9a9a");
+      grad.addColorStop(1, "#ffffff");
+      g.fillStyle = grad;
+      g.beginPath();
+      g.arc(cx, cy, r * 1.08, 0, Math.PI * 2);
+      g.fill();
+    }
+  });
+  return new CanvasTexture(c);
+}
+
+/** A soft studio matcap in neutral ivory, so the dice look lit without lights. */
 export function matcap(size = 128): CanvasTexture {
   const c = document.createElement("canvas");
   c.width = c.height = size;
   const g = c.getContext("2d")!;
   const grad = g.createRadialGradient(
-    size * 0.38,
-    size * 0.32,
-    size * 0.05,
+    size * 0.36,
+    size * 0.3,
+    size * 0.02,
     size / 2,
     size / 2,
     size / 2,
   );
   grad.addColorStop(0, "#ffffff");
-  grad.addColorStop(0.45, "#e9e4f2");
-  grad.addColorStop(0.85, "#9d93b3");
-  grad.addColorStop(1, "#6f6687");
+  grad.addColorStop(0.3, "#faf6ef");
+  grad.addColorStop(0.65, "#e3dbcd");
+  grad.addColorStop(0.88, "#b7ac9b");
+  grad.addColorStop(1, "#7f7566");
   g.fillStyle = grad;
   g.fillRect(0, 0, size, size);
   const tex = new CanvasTexture(c);
@@ -106,23 +149,72 @@ export function matcap(size = 128): CanvasTexture {
   return tex;
 }
 
-export function blob(size = 64): CanvasTexture {
+/**
+ * A die's contact shadow: a soft rounded square, dense where the face meets the felt. The
+ * renderer turns it with the die and spreads and fades it with height.
+ */
+export function shadowTex(size = 128): CanvasTexture {
   const c = document.createElement("canvas");
   c.width = c.height = size;
   const g = c.getContext("2d")!;
-  const grad = g.createRadialGradient(
+  const side = size * 0.56;
+  const off = size * 4;
+  // Drawn off-canvas; only its blurred shadow lands on the canvas.
+  g.shadowColor = "rgba(0,0,0,0.9)";
+  g.shadowBlur = size * 0.1;
+  g.shadowOffsetX = off;
+  g.fillStyle = "#000";
+  g.beginPath();
+  g.roundRect(
+    (size - side) / 2 - off,
+    (size - side) / 2,
+    side,
+    side,
+    size * 0.12,
+  );
+  g.fill();
+  return new CanvasTexture(c);
+}
+
+/** Dealer felt: a fine fibre noise and a vignette towards the rim. */
+export function feltTex(color: string, size = 512): CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const g = c.getContext("2d")!;
+  g.fillStyle = color;
+  g.fillRect(0, 0, size, size);
+  const img = g.getImageData(0, 0, size, size);
+  let seed = 7;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let k = 0; k < img.data.length; k += 4) {
+    const n = (rand() - 0.5) * 14;
+    img.data[k] = Math.max(0, Math.min(255, img.data[k]! + n));
+    img.data[k + 1] = Math.max(0, Math.min(255, img.data[k + 1]! + n));
+    img.data[k + 2] = Math.max(0, Math.min(255, img.data[k + 2]! + n));
+  }
+  g.putImageData(img, 0, 0);
+  const v = g.createRadialGradient(
     size / 2,
     size / 2,
-    0,
+    size * 0.2,
     size / 2,
     size / 2,
     size / 2,
   );
-  grad.addColorStop(0, "rgba(0,0,0,0.7)");
-  grad.addColorStop(1, "rgba(0,0,0,0)");
-  g.fillStyle = grad;
+  v.addColorStop(0, "rgba(255,255,255,0.05)");
+  v.addColorStop(0.75, "rgba(0,0,0,0)");
+  v.addColorStop(1, "rgba(0,0,0,0.45)");
+  g.fillStyle = v;
   g.fillRect(0, 0, size, size);
-  return new CanvasTexture(c);
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
 }
 
 /** A rune ring that repeats every quarter turn, so a quarter-turn spin per loop is seamless. */

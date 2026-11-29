@@ -327,14 +327,19 @@ describe("physical", () => {
         );
         if (covered(a.x, a.z) && covered(b.x, b.z)) continue;
         assert.ok(
-          Math.abs(a.size - b.size) < 0.1,
-          `${label}: ${node} shadow size pops ${a.size.toFixed(2)}→${b.size.toFixed(2)}`,
+          Math.abs(a.alpha - b.alpha) < 0.1,
+          `${label}: ${node} shadow pops ${a.alpha.toFixed(2)}→${b.alpha.toFixed(2)}`,
         );
-        if (Math.max(a.size, b.size) > 0.05)
+        if (Math.max(a.alpha, b.alpha) > 0.05) {
+          assert.ok(
+            Math.abs(a.size - b.size) < 0.1,
+            `${label}: ${node} shadow size pops`,
+          );
           assert.ok(
             Math.hypot(a.x - b.x, a.z - b.z) < 0.2,
             `${label}: ${node} shadow jumps`,
           );
+        }
       }
     }
   });
