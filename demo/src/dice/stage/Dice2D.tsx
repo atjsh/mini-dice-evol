@@ -1,5 +1,11 @@
 import { gsap } from "gsap";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import type { ThrowController } from "../controller.ts";
 import type { Face } from "../faces.ts";
@@ -40,23 +46,30 @@ const PIPS: Record<Face, [number, number][]> = {
 };
 
 export function DieFace({ value, size = 64 }: { value: Face; size?: number }) {
+  const gradId = useId();
   return (
     <svg
       viewBox="0 0 100 100"
       width={size}
       height={size}
       aria-hidden
-      className="drop-shadow-[0_4px_8px_rgba(0,0,0,0.5)]"
+      className="drop-shadow-[0_2px_4px_rgba(15,23,42,0.18)]"
     >
+      <defs>
+        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="100%" stopColor="#f2f4f8" />
+        </linearGradient>
+      </defs>
       <rect
         x="4"
         y="4"
         width="92"
         height="92"
         rx="22"
-        fill="#fffdf8"
-        stroke="#2a2338"
-        strokeOpacity="0.12"
+        fill={`url(#${gradId})`}
+        stroke="#0f172a"
+        strokeOpacity="0.1"
         strokeWidth="2"
       />
       {PIPS[value].map(([x, y]) => (
@@ -65,7 +78,7 @@ export function DieFace({ value, size = 64 }: { value: Face; size?: number }) {
           cx={x}
           cy={y}
           r={value === 1 ? 12 : 8.5}
-          fill={value === 1 ? "#e8473c" : "#2a2338"}
+          fill={value === 1 ? "#ff3b30" : "#1d1d1f"}
         />
       ))}
     </svg>

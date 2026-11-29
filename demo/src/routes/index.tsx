@@ -229,6 +229,7 @@ function MiniDiceGame() {
             items={game.feed}
             debug={settings.debug}
             pendingRevealId={pendingRevealId}
+            dockInsetPx={dockInsetPx}
             onUserScroll={pendingRevealId ? cancelShrink : undefined}
           />
         </div>
@@ -236,7 +237,7 @@ function MiniDiceGame() {
         {/* Layer 2: Sticky Frosted Bottom Dock */}
         <div
           ref={dockRef}
-          className="absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 border-t border-border bg-background/80 px-2.5 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-lg md:gap-2.5 md:px-4 md:pt-2.5 md:pb-4 dark:bg-black/75"
+          className="absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 overscroll-none border-t border-border bg-background/80 px-2.5 pt-2 pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))] backdrop-blur-lg md:gap-2.5 md:px-4 md:pt-2.5 dark:bg-black/75"
         >
           <MapStatusBar position={game.position} />
 

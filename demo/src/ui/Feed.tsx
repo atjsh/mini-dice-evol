@@ -486,29 +486,41 @@ export function Feed({
   items,
   debug,
   pendingRevealId,
+  dockInsetPx = 180,
   onUserScroll,
 }: {
   items: FeedItem[];
   debug: boolean;
   pendingRevealId: string | null;
+  dockInsetPx?: number;
   onUserScroll?: () => void;
 }) {
   const { t } = useI18n();
   const reduced = useReducedMotion();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
   const listRef = useRef<HTMLOListElement>(null);
   const seen = useRef(new Set<string>());
-  const bottomRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
+    if (items.length === 0) {
+      seen.current.clear();
+      return;
+    }
     const list = listRef.current;
     if (!list) return;
-    const fresh = [...list.children].filter((el) => {
+    const fresh: Element[] = [];
+    const freshIds = new Set<string>();
+    for (const el of list.children) {
       const id = (el as HTMLElement).dataset.id;
-      if (!id || seen.current.has(id)) return false;
+      if (!id || seen.current.has(id)) continue;
       seen.current.add(id);
-      return true;
-    });
-    if (!reduced && fresh.length) {
+      fresh.push(el);
+      freshIds.add(id);
+    }
+    if (fresh.length === 0) return;
+
+    if (!reduced) {
       gsap.from(fresh, {
         y: 12,
         opacity: 0,
@@ -518,17 +530,38 @@ export function Feed({
         stagger: 0.04,
       });
     }
-    bottomRef.current?.scrollIntoView({
-      block: "end",
-      behavior: reduced ? "auto" : "smooth",
+
+    const hasNewMeItem = items.some(
+      (it) => it.side === "me" && freshIds.has(it.id),
+    );
+    if (!isNearBottomRef.current && !hasNewMeItem) return;
+
+    const raf = requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (!el) return;
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: reduced ? "auto" : "smooth",
+      });
     });
+    return () => cancelAnimationFrame(raf);
   }, [items, reduced]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    isNearBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+  };
 
   return (
     <div
+      ref={scrollRef}
+      onScroll={handleScroll}
       onWheel={onUserScroll}
       onTouchMove={onUserScroll}
-      className="h-full overflow-y-auto px-3 pt-4 pb-48 md:px-6 md:pt-6"
+      style={{ paddingBottom: dockInsetPx + 24 }}
+      className="h-full overflow-y-auto overscroll-y-contain px-3 pt-4 [overflow-anchor:none] md:px-6 md:pt-6"
     >
       <div className="mx-auto flex max-w-4xl flex-col gap-3">
         <div className="mx-auto my-2 w-fit rounded-2xl bg-blue-100 px-5 py-2.5 text-center text-sm font-semibold text-blue-950 md:text-base dark:bg-slate-800 dark:text-slate-100">
@@ -544,7 +577,6 @@ export function Feed({
             />
           ))}
         </ol>
-        <div ref={bottomRef} />
       </div>
     </div>
   );

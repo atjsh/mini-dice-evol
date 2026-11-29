@@ -124,11 +124,13 @@ interface Props {
   shrinkTargetRef?: RefObject<ShrinkAnim | null>;
   /** In "overlay" mode, whether idle dice should remain visible (false once shrunk into bubble). */
   visibleIdle?: boolean;
+  /** Whether the surrounding UI is in dark mode (drives studio matcap & shadow opacity). */
+  isDark?: boolean;
 }
 
 /** Remaps a box's six face groups into the 3×2 atlas and merges them into one group. */
 function atlasBox(): RoundedBoxGeometry {
-  const geo = new RoundedBoxGeometry(1, 1, 1, 3, 0.14);
+  const geo = new RoundedBoxGeometry(1, 1, 1, 5, 0.14);
   const uv = geo.getAttribute("uv") as BufferAttribute;
   const index = geo.getIndex();
   geo.groups.forEach((group, cell) => {
@@ -219,7 +221,7 @@ function dieMaterial(mc: CanvasTexture) {
     matcap: mc,
     map: dieAtlas(),
     normalMap: dieNormal(),
-    normalScale: new Vector2(0.85, 0.85),
+    normalScale: new Vector2(0.7, 0.7),
     transparent: true,
   });
   m.customProgramCacheKey = () => "die-matcap-horizon";
@@ -239,10 +241,13 @@ function dieMaterial(mc: CanvasTexture) {
 }
 
 function makeAssets() {
-  const mc = matcap();
+  const matcapDark = matcap("dark");
+  const matcapLight = matcap("light");
   return {
+    matcapDark,
+    matcapLight,
     dieGeo: atlasBox(),
-    dieMat: dieMaterial(mc),
+    dieMat: dieMaterial(matcapDark),
     shadowGeo: shadowPlane(),
     shadowMat: shadowMaterial(),
     feltGeo: new CircleGeometry(TRAY_RADIUS, 72).rotateX(-Math.PI / 2),
@@ -260,7 +265,7 @@ function makeAssets() {
       96,
     ),
     rimMat: new MeshMatcapMaterial({
-      matcap: mc,
+      matcap: matcapDark,
       color: "#6b452b",
       side: DoubleSide,
     }),
@@ -280,16 +285,16 @@ function makeAssets() {
       40,
     ),
     cupMat: new MeshMatcapMaterial({
-      matcap: mc,
+      matcap: matcapDark,
       color: "#ff6b5e",
       transparent: true,
       side: DoubleSide,
     }),
     spoonGeo: spoonOutside(),
     spoonInGeo: bowl().scale(1.6, 1, 1).translate(0, -0.06, 1.55),
-    woodMat: new MeshMatcapMaterial({ matcap: mc, color: "#c58444" }),
+    woodMat: new MeshMatcapMaterial({ matcap: matcapDark, color: "#c58444" }),
     woodInMat: new MeshMatcapMaterial({
-      matcap: mc,
+      matcap: matcapDark,
       color: "#8d5326",
       side: BackSide,
     }),
@@ -310,6 +315,11 @@ function makeAssets() {
 }
 
 type Assets = ReturnType<typeof makeAssets>;
+
+function syncThemeMaterials(assets: Assets, isDark: boolean) {
+  assets.dieMat.matcap = isDark ? assets.matcapDark : assets.matcapLight;
+  assets.shadowMat.opacity = isDark ? 0.85 : 0.48;
+}
 
 const OVERLAY_FOV = 42;
 const EMERGE_MS = 135;
@@ -900,6 +910,7 @@ function Stage({
   projectorRef,
   shrinkTargetRef,
   visibleIdle = true,
+  isDark = true,
 }: Props) {
   const spec = TIERS[tier];
   const advance = useThree((s) => s.advance);
@@ -920,6 +931,11 @@ function Stage({
     () => () => Object.values(assets).forEach((a) => a.dispose()),
     [assets],
   );
+
+  useEffect(() => {
+    syncThemeMaterials(assets, isDark);
+    advance(performance.now());
+  }, [assets, isDark, advance]);
 
   // Revised near-overhead perspective camera + dynamic viewport-rect physics bounds in overlay mode.
   useEffect(() => {

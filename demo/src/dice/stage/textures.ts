@@ -42,7 +42,7 @@ const PIPS: Record<number, [number, number][]> = {
  */
 export const ATLAS_ORDER = [3, 4, 1, 6, 2, 5] as const;
 
-export function dieAtlas(size = 256): CanvasTexture {
+export function dieAtlas(size = 512): CanvasTexture {
   const c = document.createElement("canvas");
   c.width = size * 3;
   c.height = size * 2;
@@ -50,40 +50,69 @@ export function dieAtlas(size = 256): CanvasTexture {
   ATLAS_ORDER.forEach((face, i) => {
     const x = (i % 3) * size;
     const y = Math.floor(i / 3) * size;
-    // Warm ivory, slightly darker towards the edges where the rounding turns away.
+    // Cool pure ceramic white, subtly shaded towards the chamfered edges.
     const grad = g.createRadialGradient(
-      x + size * 0.45,
-      y + size * 0.42,
-      size * 0.1,
+      x + size * 0.44,
+      y + size * 0.4,
+      size * 0.08,
       x + size / 2,
       y + size / 2,
-      size * 0.75,
+      size * 0.76,
     );
-    grad.addColorStop(0, "#fffdf7");
-    grad.addColorStop(1, "#efe7d8");
+    grad.addColorStop(0, "#ffffff");
+    grad.addColorStop(0.65, "#fafbfd");
+    grad.addColorStop(1, "#eff2f7");
     g.fillStyle = grad;
     g.fillRect(x, y, size, size);
+
+    // Subtle hairline edge framing so faces read crisply on light backgrounds.
+    g.strokeStyle = "rgba(15, 23, 42, 0.035)";
+    g.lineWidth = Math.max(2, size * 0.012);
+    g.strokeRect(
+      x + g.lineWidth / 2,
+      y + g.lineWidth / 2,
+      size - g.lineWidth,
+      size - g.lineWidth,
+    );
+
     const red = face === 1;
     for (const [px, py] of PIPS[face]!) {
       const cx = x + px * size;
       const cy = y + py * size;
       const r = size * (red ? 0.12 : 0.085);
-      // Rotation-invariant cavity shading: deeper in the centre of the hollow, letting the
-      // 3D normal map and matcap supply the directional highlight consistently at any yaw.
+      // Precision-milled Apple pip cavity: crisp recessed fill + micro rim shading.
       const pip = g.createRadialGradient(cx, cy, 0, cx, cy, r);
       if (red) {
-        pip.addColorStop(0, "#9e1f19");
-        pip.addColorStop(0.72, "#bf2c23");
-        pip.addColorStop(1, "#ad241d");
+        pip.addColorStop(0, "#d71f17");
+        pip.addColorStop(0.7, "#ff3b30");
+        pip.addColorStop(1, "#e53026");
       } else {
-        pip.addColorStop(0, "#101014");
-        pip.addColorStop(0.72, "#1c1c22");
-        pip.addColorStop(1, "#15151a");
+        pip.addColorStop(0, "#1d1d1f");
+        pip.addColorStop(0.74, "#242426");
+        pip.addColorStop(1, "#2c2c2e");
       }
       g.fillStyle = pip;
       g.beginPath();
       g.arc(cx, cy, r, 0, Math.PI * 2);
       g.fill();
+
+      // Subtle inner top shadow + crisp bottom specular rim for milled depth.
+      g.save();
+      g.beginPath();
+      g.arc(cx, cy, r, 0, Math.PI * 2);
+      g.clip();
+      g.strokeStyle = "rgba(0, 0, 0, 0.18)";
+      g.lineWidth = Math.max(1.5, r * 0.12);
+      g.beginPath();
+      g.arc(cx, cy + r * 0.08, r * 0.98, Math.PI * 1.08, Math.PI * 1.92);
+      g.stroke();
+      g.restore();
+
+      g.strokeStyle = "rgba(255, 255, 255, 0.45)";
+      g.lineWidth = Math.max(1, r * 0.07);
+      g.beginPath();
+      g.arc(cx, cy, r + g.lineWidth * 0.4, Math.PI * 0.12, Math.PI * 0.88);
+      g.stroke();
     }
   });
   const tex = new CanvasTexture(c);
@@ -99,11 +128,11 @@ const smoothstep = (e0: number, e1: number, x: number): number => {
 };
 
 /**
- * Tangent-space normal map for the die atlas: flat (0, 0, 1) across the ivory, with concave
+ * Tangent-space normal map for the die atlas: flat (0, 0, 1) across the ceramic face, with concave
  * spherical-cap normals strictly inside each pip's painted radius so grazing side faces never
- * bleed bright highlights onto the surrounding ivory.
+ * bleed bright highlights onto the surrounding surface.
  */
-export function dieNormal(size = 256): CanvasTexture {
+export function dieNormal(size = 512): CanvasTexture {
   const w = size * 3;
   const h = size * 2;
   const c = document.createElement("canvas");
@@ -158,55 +187,96 @@ export function dieNormal(size = 256): CanvasTexture {
   return tex;
 }
 
-/** A soft studio matcap in neutral ivory, so the dice look lit without lights. */
-export function matcap(size = 128): CanvasTexture {
+/** Cool neutral Apple studio ceramic matcap, tuned per light/dark backdrop. */
+export function matcap(
+  theme: "light" | "dark" = "dark",
+  size = 256,
+): CanvasTexture {
   const c = document.createElement("canvas");
   c.width = c.height = size;
   const g = c.getContext("2d")!;
+
   const grad = g.createRadialGradient(
-    size * 0.36,
+    size * 0.38,
     size * 0.3,
     size * 0.02,
     size / 2,
     size / 2,
     size / 2,
   );
-  grad.addColorStop(0, "#ffffff");
-  grad.addColorStop(0.3, "#faf6ef");
-  grad.addColorStop(0.65, "#e3dbcd");
-  grad.addColorStop(0.88, "#b7ac9b");
-  grad.addColorStop(1, "#7f7566");
+  if (theme === "light") {
+    grad.addColorStop(0, "#ffffff");
+    grad.addColorStop(0.28, "#ffffff");
+    grad.addColorStop(0.52, "#f7f9fc");
+    grad.addColorStop(0.76, "#d4dae6");
+    grad.addColorStop(0.91, "#aeb7c7");
+    grad.addColorStop(1, "#d6dce8");
+  } else {
+    grad.addColorStop(0, "#ffffff");
+    grad.addColorStop(0.32, "#ffffff");
+    grad.addColorStop(0.56, "#f0f3f8");
+    grad.addColorStop(0.8, "#cbd3e1");
+    grad.addColorStop(0.93, "#9aa4b8");
+    grad.addColorStop(1, "#c0c8d8");
+  }
   g.fillStyle = grad;
   g.fillRect(0, 0, size, size);
+
+  // Soft overhead studio softbox catchlight (upper-left).
+  g.save();
+  g.translate(size * 0.35, size * 0.27);
+  g.rotate(-0.35);
+  const softbox = g.createRadialGradient(0, 0, 0, 0, 0, size * 0.22);
+  softbox.addColorStop(0, "rgba(255, 255, 255, 0.92)");
+  softbox.addColorStop(0.55, "rgba(255, 255, 255, 0.36)");
+  softbox.addColorStop(1, "rgba(255, 255, 255, 0)");
+  g.scale(1.25, 0.72);
+  g.fillStyle = softbox;
+  g.beginPath();
+  g.arc(0, 0, size * 0.22, 0, Math.PI * 2);
+  g.fill();
+  g.restore();
+
   const tex = new CanvasTexture(c);
   tex.colorSpace = SRGBColorSpace;
   return tex;
 }
 
 /**
- * A die's contact shadow: a soft rounded square, dense where the face meets the felt. The
- * renderer turns it with the die and spreads and fades it with height.
+ * A die's studio contact shadow: a wide soft ambient penumbra paired with a subtle inner
+ * contact core so dice feel grounded without looking muddy on Light Mode surfaces.
  */
 export function shadowTex(size = 128): CanvasTexture {
   const c = document.createElement("canvas");
   c.width = c.height = size;
   const g = c.getContext("2d")!;
-  const side = size * 0.56;
+  const side = size * 0.54;
+  const m = (size - side) / 2;
   const off = size * 4;
-  // Drawn off-canvas; only its blurred shadow lands on the canvas.
-  g.shadowColor = "rgba(0,0,0,0.9)";
-  g.shadowBlur = size * 0.1;
-  g.shadowOffsetX = off;
   g.fillStyle = "#000";
+  g.shadowOffsetX = off;
+
+  // Layer 1: wide soft ambient penumbra.
+  g.shadowColor = "rgba(15, 23, 42, 0.42)";
+  g.shadowBlur = size * 0.19;
+  g.beginPath();
+  g.roundRect(m - off, m, side, side, size * 0.14);
+  g.fill();
+
+  // Layer 2: subtle tighter contact core.
+  const inset = size * 0.06;
+  g.shadowColor = "rgba(15, 23, 42, 0.34)";
+  g.shadowBlur = size * 0.08;
   g.beginPath();
   g.roundRect(
-    (size - side) / 2 - off,
-    (size - side) / 2,
-    side,
-    side,
-    size * 0.12,
+    m + inset - off,
+    m + inset,
+    side - inset * 2,
+    side - inset * 2,
+    size * 0.1,
   );
   g.fill();
+
   return new CanvasTexture(c);
 }
 

@@ -10,6 +10,7 @@ import {
 
 import { useI18n } from "../../i18n/I18n.tsx";
 import { useReducedMotion, useSettings } from "../../settings.ts";
+import { useTheme } from "../../ui-kit/hooks/use-theme.ts";
 import type { ThrowController } from "../controller.ts";
 import type { PlayBounds } from "../effect.ts";
 import type { Face } from "../faces.ts";
@@ -36,6 +37,28 @@ export interface DiceOverlayProps {
   topInsetPx: number;
 }
 
+function useResolvedDark(): boolean {
+  const { theme } = useTheme();
+  const [systemDark, setSystemDark] = useState(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : true,
+  );
+
+  useEffect(() => {
+    if (theme !== "system" || typeof window === "undefined") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setSystemDark(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [theme]);
+
+  if (theme === "dark") return true;
+  if (theme === "light") return false;
+  return systemDark;
+}
+
 export function DiceOverlay({
   controller,
   holdRef,
@@ -51,6 +74,7 @@ export function DiceOverlay({
   const { t } = useI18n();
   const settings = useSettings();
   const reduced = useReducedMotion();
+  const isDark = useResolvedDark();
   const { tier } = useEffectiveTier();
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -133,6 +157,7 @@ export function DiceOverlay({
             visibleIdle={visibleIdle}
             dockInsetPx={dockInsetPx}
             topInsetPx={topInsetPx}
+            isDark={isDark}
             onStats={settings.debug ? setStats : undefined}
           />
         </Suspense>

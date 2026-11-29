@@ -380,7 +380,7 @@ export function DiceRollBar({
         touchAction: settings.throwInput === "button" ? "manipulation" : "none",
       }}
       className={cn(
-        "w-full max-w-2xl shrink-0 cursor-pointer rounded-2xl px-5 py-3.5 text-base font-semibold transition-all duration-150 outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/40 md:py-5 md:text-xl",
+        "min-h-[68px] w-full max-w-2xl shrink-0 cursor-pointer rounded-2xl px-5 py-5 text-lg font-semibold transition-all duration-150 outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/40 sm:min-h-[76px] sm:py-6 md:min-h-[84px] md:py-7 md:text-2xl",
         holding
           ? "scale-[0.99] bg-blue-700 text-white shadow-inner"
           : disabled
