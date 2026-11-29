@@ -1,0 +1,4 @@
+build
+.vite
+pnpm-lock.yaml
+src/routeTree.gen.ts

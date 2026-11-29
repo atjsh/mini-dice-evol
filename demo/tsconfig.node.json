@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023"],
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "vite.config.ts",
+    "tests/**/*.ts",
+    "src/dice/math.ts",
+    "src/dice/faces.ts",
+    "src/dice/random.ts",
+    "src/dice/effect.ts",
+    "src/dice/sampler.ts",
+    "src/dice/effects/*.ts",
+    "src/i18n/money.ts"
+  ],
+  "exclude": []
+}

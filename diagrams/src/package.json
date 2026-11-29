@@ -1,0 +1,12 @@
+{
+  "name": "mini-dice-evol-diagrams",
+  "private": true,
+  "type": "module",
+  "description": "Generates the SVG and PNG diagrams for the Mini Dice proposals.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.59.1"
+  }
+}

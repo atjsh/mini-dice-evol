@@ -1,0 +1,456 @@
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { gsap } from "gsap";
+import { useEffect, useMemo, useRef, type RefObject } from "react";
+import {
+  BufferAttribute,
+  CylinderGeometry,
+  DoubleSide,
+  InstancedMesh,
+  Matrix4,
+  MeshBasicMaterial,
+  MeshMatcapMaterial,
+  Object3D,
+  PlaneGeometry,
+  Quaternion,
+  RingGeometry,
+  SphereGeometry,
+  Vector3,
+  type Group,
+  type Mesh,
+} from "three";
+import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+
+import type { ThrowController } from "../controller.ts";
+import { REST, REST_YAW } from "../effect.ts";
+import { EFFECTS } from "../effects/index.ts";
+import { orientationFor, type Face } from "../faces.ts";
+import { fromEulerDeg, mul, type Quat } from "../math.ts";
+import { rng } from "../random.ts";
+import { burstsBetween, cuesBetween, sample, type Frame } from "../sampler.ts";
+import { TIERS, type Tier } from "../tier.ts";
+import { blob, dieAtlas, matcap, runeRing } from "./textures.ts";
+
+export interface StageStats {
+  fps: number;
+  draws: number;
+}
+
+interface Props {
+  controller: ThrowController;
+  tier: Exclude<Tier, 0>;
+  restFaces: [Face, Face];
+  onCue: (name: string, level: number) => void;
+  onStats?: (s: StageStats) => void;
+  /** Freeze the throw at this many ms after the gesture (golden frames, screenshots). */
+  frozenAt?: number;
+}
+
+/** Remaps a box's six face groups into the 3×2 atlas and merges them into one group. */
+function atlasBox(): RoundedBoxGeometry {
+  const geo = new RoundedBoxGeometry(1, 1, 1, 3, 0.14);
+  const uv = geo.getAttribute("uv") as BufferAttribute;
+  const index = geo.getIndex();
+  // BoxGeometry's groups come in ATLAS_ORDER, so group g maps to atlas cell g.
+  // RoundedBoxGeometry is not indexed: a group's range then counts vertices directly.
+  geo.groups.forEach((group, cell) => {
+    const col = cell % 3;
+    const row = Math.floor(cell / 3);
+    const seen = new Set<number>();
+    for (let i = group.start; i < group.start + group.count; i++) {
+      const v = index ? index.getX(i) : i;
+      if (seen.has(v)) continue;
+      seen.add(v);
+      uv.setXY(v, (col + uv.getX(v)) / 3, uv.getY(v) / 2 + (1 - row) / 2);
+    }
+  });
+  geo.clearGroups();
+  uv.needsUpdate = true;
+  return geo;
+}
+
+const tmp = new Object3D();
+const q3 = new Quaternion();
+const hidden = new Matrix4().makeScale(0, 0, 0);
+const toThree = (q: Quat) => q3.set(q[0], q[1], q[2], q[3]);
+
+function makeAssets() {
+  const mc = matcap();
+  return {
+    dieGeo: atlasBox(),
+    dieMat: new MeshMatcapMaterial({
+      matcap: mc,
+      map: dieAtlas(),
+      transparent: true,
+    }),
+    shadowGeo: new PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+    shadowMat: new MeshBasicMaterial({
+      map: blob(),
+      transparent: true,
+      depthWrite: false,
+    }),
+    cupGeo: new CylinderGeometry(1.05, 1.3, 1.64, 28),
+    cupMat: new MeshMatcapMaterial({
+      matcap: mc,
+      color: "#ff6b5e",
+      transparent: true,
+    }),
+    woodMat: new MeshMatcapMaterial({ matcap: mc, color: "#c07a3a" }),
+    runeGeo: new RingGeometry(0.05, 1, 64),
+    runeMat: new MeshBasicMaterial({
+      map: runeRing(),
+      transparent: true,
+      depthWrite: false,
+      side: DoubleSide,
+    }),
+    // Turned once to face the fixed camera.
+    sparkGeo: new PlaneGeometry(0.11, 0.11).rotateX(-0.87),
+    bowlGeo: new SphereGeometry(
+      0.62,
+      18,
+      10,
+      0,
+      Math.PI * 2,
+      Math.PI / 2,
+      Math.PI / 2,
+    ),
+    sparkMat: new MeshBasicMaterial({
+      color: "#ffffff",
+      transparent: true,
+      depthWrite: false,
+    }),
+  };
+}
+
+type Assets = ReturnType<typeof makeAssets>;
+
+interface DriverArgs {
+  assets: Assets;
+  refs: {
+    dice: RefObject<InstancedMesh | null>;
+    shadows: RefObject<InstancedMesh | null>;
+    sparks: RefObject<InstancedMesh | null>;
+    cup: RefObject<Mesh | null>;
+    spoon: RefObject<Group | null>;
+    rune: RefObject<Mesh | null>;
+  };
+  controller: ThrowController;
+  invalidate: () => void;
+  onCue: (name: string, level: number) => void;
+  restFaces: [Face, Face];
+  cap: number;
+  frozenAt?: number;
+}
+
+/** Runs on GSAP's ticker; renders only while a throw or particles are moving. Returns a cleanup. */
+function runDriver({
+  assets,
+  refs,
+  controller,
+  invalidate,
+  onCue,
+  restFaces,
+  cap,
+  frozenAt,
+}: DriverArgs): () => void {
+  const particles: Particle[] = [];
+  let lastT = 0;
+  let lastId = -1;
+  let settled = false;
+
+  const apply = (f: Frame | null) => {
+    const d = refs.dice.current;
+    const s = refs.shadows.current;
+    if (!d || !s) return;
+    let opacity = 1;
+    for (const i of [0, 1] as const) {
+      const node = f ? f.nodes[i ? "die1" : "die0"] : null;
+      const pos = node?.position ?? REST[i];
+      const rot = f
+        ? f.dice[i]
+        : mul(fromEulerDeg([0, REST_YAW[i], 0]), orientationFor(restFaces[i]));
+      const op = node?.opacity ?? 1;
+      const sc = node?.scale ?? 1;
+      if (op < 0.02) {
+        d.setMatrixAt(i, hidden);
+      } else {
+        tmp.position.set(pos[0], pos[1], pos[2]);
+        tmp.quaternion.copy(toThree(rot));
+        tmp.scale.setScalar(sc);
+        tmp.updateMatrix();
+        d.setMatrixAt(i, tmp.matrix);
+        opacity = Math.min(opacity, op);
+      }
+      // Blob shadow: from an explicit shadow track, else under the die and fading with height.
+      const sn = f?.nodes[i ? "shadow1" : "shadow0"];
+      if (sn?.animated) {
+        tmp.position.set(sn.position[0], 0.012, sn.position[2]);
+        tmp.scale.setScalar(1.3 * sn.scale);
+      } else {
+        const h = Math.max(0, pos[1] - 0.5);
+        const fade = op < 0.02 || h > 6 ? 0 : 1 / (1 + h * 0.5);
+        tmp.position.set(pos[0], 0.012, pos[2]);
+        tmp.scale.setScalar(fade * 1.5 * sc);
+      }
+      tmp.quaternion.identity();
+      tmp.updateMatrix();
+      s.setMatrixAt(i, tmp.matrix);
+    }
+    assets.dieMat.opacity = opacity;
+    d.instanceMatrix.needsUpdate = true;
+    s.instanceMatrix.needsUpdate = true;
+
+    const effect = f ? EFFECTS[controller.state!.effect] : null;
+    const placeProp = (
+      obj: Object3D | null,
+      name: "cup" | "spoon" | "rune",
+      mat?: { opacity: number },
+    ) => {
+      if (!obj) return;
+      const on = Boolean(effect?.props.includes(name));
+      const n = f?.nodes[name];
+      obj.visible =
+        on && Boolean(n) && (n?.opacity ?? 1) > 0.01 && (n?.scale ?? 1) > 0.01;
+      if (!obj.visible || !n) return;
+      obj.position.set(n.position[0], n.position[1], n.position[2]);
+      obj.quaternion.copy(toThree(n.rotation));
+      obj.scale.setScalar(n.scale);
+      if (mat) mat.opacity = n.opacity;
+    };
+    placeProp(refs.cup.current, "cup", assets.cupMat);
+    placeProp(refs.spoon.current, "spoon");
+    placeProp(refs.rune.current, "rune", assets.runeMat);
+  };
+
+  const tick = () => {
+    const c = controller.state;
+    const now =
+      frozenAt !== undefined && c ? c.startedAt + frozenAt : performance.now();
+    let render = false;
+    if (c && c.id !== lastId) {
+      lastId = c.id;
+      lastT = 0;
+      settled = false;
+    }
+    if (c && !settled) {
+      const t = now - c.startedAt;
+      const effect = EFFECTS[c.effect];
+      for (const cue of cuesBetween(effect, c.th, lastT, t))
+        onCue(cue.name, cue.level);
+      for (const b of burstsBetween(effect, c.th, lastT, t)) {
+        const r = rng(c.th.seed + Math.round(b.atMs));
+        for (let k = 0; k < Math.min(b.count, cap); k++) {
+          const a = r() * Math.PI * 2;
+          const sp = 1.2 + r() * 2.2;
+          particles.push({
+            born: now,
+            origin: new Vector3(...b.at3),
+            vel: new Vector3(Math.cos(a) * sp, 2 + r() * 3, Math.sin(a) * sp),
+          });
+        }
+        assets.sparkMat.color.set(b.color);
+      }
+      lastT = t;
+      apply(sample(effect, c.th, t));
+      if (frozenAt === undefined) controller.tick(now);
+      // A frozen frame is drawn once and then held.
+      settled =
+        frozenAt !== undefined || controller.state?.status !== "throwing";
+      render = true;
+    }
+    // Particles: stateless motion from their birth time.
+    const sp = refs.sparks.current;
+    if (sp && particles.length) {
+      for (let k = particles.length - 1; k >= 0; k--)
+        if (now - particles[k]!.born > 700) particles.splice(k, 1);
+      for (let k = 0; k < cap; k++) {
+        const p = particles[k];
+        if (!p) {
+          sp.setMatrixAt(k, hidden);
+          continue;
+        }
+        const age = (now - p.born) / 1000;
+        tmp.position.copy(p.origin).addScaledVector(p.vel, age);
+        tmp.position.y -= 4.9 * age * age;
+        tmp.quaternion.identity();
+        tmp.scale.setScalar(1 - age / 0.7);
+        tmp.updateMatrix();
+        sp.setMatrixAt(k, tmp.matrix);
+      }
+      sp.instanceMatrix.needsUpdate = true;
+      render = true;
+    } else if (sp && sp.count) {
+      for (let k = 0; k < cap; k++) sp.setMatrixAt(k, hidden);
+      sp.instanceMatrix.needsUpdate = true;
+    }
+    if (render) invalidate();
+  };
+
+  // The canvas may not be sized on the first call; draw the resting dice again on the next frames.
+  apply(null);
+  invalidate();
+  let frames = 0;
+  let raf = requestAnimationFrame(function warm() {
+    if (!controller.state) apply(null);
+    invalidate();
+    if (++frames < 3) raf = requestAnimationFrame(warm);
+  });
+  gsap.ticker.add(tick);
+  return () => {
+    cancelAnimationFrame(raf);
+    gsap.ticker.remove(tick);
+  };
+}
+
+interface Particle {
+  born: number;
+  origin: Vector3;
+  vel: Vector3;
+}
+
+function Stage({
+  controller,
+  tier,
+  restFaces,
+  onCue,
+  onStats,
+  frozenAt,
+}: Props) {
+  const spec = TIERS[tier];
+  const invalidate = useThree((s) => s.invalidate);
+  const dice = useRef<InstancedMesh>(null);
+  const shadows = useRef<InstancedMesh>(null);
+  const sparks = useRef<InstancedMesh>(null);
+  const cup = useRef<Mesh>(null);
+  const spoon = useRef<Group>(null);
+  const rune = useRef<Mesh>(null);
+
+  const assets = useMemo(() => makeAssets(), []);
+
+  useEffect(
+    () => () => Object.values(assets).forEach((a) => a.dispose()),
+    [assets],
+  );
+
+  // Everything per frame happens outside React: sample, write matrices, ask for a render.
+  useEffect(
+    () =>
+      runDriver({
+        assets,
+        refs: { dice, shadows, sparks, cup, spoon, rune },
+        controller,
+        invalidate,
+        onCue,
+        restFaces,
+        cap: spec.particles,
+        frozenAt,
+      }),
+    [
+      assets,
+      controller,
+      invalidate,
+      onCue,
+      restFaces,
+      spec.particles,
+      frozenAt,
+    ],
+  );
+
+  return (
+    <>
+      <mesh rotation-x={-Math.PI / 2} position-y={-0.001}>
+        <circleGeometry args={[3.7, 48]} />
+        <meshBasicMaterial color="#18181b" />
+      </mesh>
+      <mesh rotation-x={-Math.PI / 2}>
+        <ringGeometry args={[3.6, 3.78, 48]} />
+        <meshBasicMaterial color="#3f3f46" />
+      </mesh>
+      <instancedMesh
+        ref={shadows}
+        args={[assets.shadowGeo, assets.shadowMat, 2]}
+        frustumCulled={false}
+        renderOrder={1}
+      />
+      <instancedMesh
+        ref={dice}
+        args={[assets.dieGeo, assets.dieMat, 2]}
+        frustumCulled={false}
+        renderOrder={2}
+      />
+      <instancedMesh
+        ref={sparks}
+        args={[assets.sparkGeo, assets.sparkMat, spec.particles]}
+        frustumCulled={false}
+        renderOrder={3}
+      />
+      <mesh
+        ref={cup}
+        geometry={assets.cupGeo}
+        material={assets.cupMat}
+        visible={false}
+        renderOrder={4}
+      />
+      <group ref={spoon} visible={false}>
+        <mesh position={[0, 0.07, 0.15]} material={assets.woodMat}>
+          <boxGeometry args={[0.34, 0.14, 1.3]} />
+        </mesh>
+        <mesh
+          position={[0, 0.2, 0.62]}
+          scale={[1, 0.42, 1]}
+          geometry={assets.bowlGeo}
+          material={assets.woodMat}
+        />
+      </group>
+      <mesh
+        ref={rune}
+        geometry={assets.runeGeo}
+        material={assets.runeMat}
+        rotation-x={-Math.PI / 2}
+        visible={false}
+      />
+      {onStats ? <Stats onStats={onStats} /> : null}
+    </>
+  );
+}
+
+function Stats({ onStats }: { onStats: (s: StageStats) => void }) {
+  const acc = useRef({ frames: 0, since: 0 });
+  useFrame((state) => {
+    const a = acc.current;
+    a.frames++;
+    const now = performance.now();
+    if (a.since === 0) a.since = now;
+    if (now - a.since > 500) {
+      // Frames are drawn only while something moves, so a quiet half-second reports nothing.
+      if (a.frames > 2)
+        onStats({
+          fps: Math.round((a.frames * 1000) / (now - a.since)),
+          draws: state.gl.info.render.calls,
+        });
+      a.frames = 0;
+      a.since = now;
+    }
+  });
+  return null;
+}
+
+/** The 3D dice stage. One canvas, rendered only while something moves (`frameloop="demand"`). */
+export default function Scene3D(props: Props) {
+  const spec = TIERS[props.tier];
+  return (
+    <Canvas
+      frameloop="demand"
+      dpr={[1, spec.dprCap]}
+      gl={{
+        antialias: spec.antialias,
+        alpha: true,
+        powerPreference: props.tier === 1 ? "low-power" : "default",
+      }}
+      camera={{ position: [0, 7.6, 6.4], fov: 38, near: 0.1, far: 60 }}
+      onCreated={({ camera }) => camera.lookAt(0, 0, 0.5)}
+      style={{ touchAction: "none" }}
+    >
+      <Stage {...props} />
+    </Canvas>
+  );
+}

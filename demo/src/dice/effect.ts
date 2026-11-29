@@ -1,0 +1,99 @@
+// An effect is data, shaped like the `dice_effect.proto` MD-0010 proposes.
+// The runtime (sampler.ts) is a pure function of this data, the time and a seed.
+
+import type { Vec3 } from "./math.ts";
+
+export type EffectId =
+  | "cupSlam"
+  | "spoonCatapult"
+  | "runeCircle"
+  | "underTheFeed"
+  | "diceCouncil"
+  | "quickDrop";
+
+export type Ease = "linear" | "in" | "out" | "inOut" | "outBack" | "outBounce";
+
+/** A keyframe. `t` runs 0–1 across its phase; `ease` shapes the segment that ends here. */
+export interface Key<T> {
+  t: number;
+  v: T;
+  ease?: Ease;
+}
+
+export type NodeName =
+  "die0" | "die1" | "cup" | "spoon" | "rune" | "shadow0" | "shadow1";
+
+export interface NodeTrack {
+  node: NodeName;
+  position?: Key<Vec3>[];
+  /** Euler degrees, X then Y then Z. Whole turns are allowed, so 720 means two turns. */
+  rotation?: Key<Vec3>[];
+  scale?: Key<number>[];
+  opacity?: Key<number>[];
+  /** Height above rest is multiplied by the throw's energy (0.7–1.3). */
+  energy?: boolean;
+}
+
+/** A constant spin over the phase, applied after the node's rotation track. */
+export interface Spin {
+  node: NodeName;
+  axis: Vec3;
+  /** Whole turns per run of the phase. Loops must use whole turns so cycles join seamlessly. */
+  turns: number;
+}
+
+export interface Cue {
+  t: number;
+  /** Sound, haptic or UI hook, e.g. "slam", "feed:lump", "council:line". */
+  name: string;
+}
+
+export interface Burst {
+  t: number;
+  at: Vec3;
+  count: number;
+  color: string;
+}
+
+export interface Phase {
+  /** Milliseconds. For a loop, the cycle length. */
+  duration: number;
+  tracks: NodeTrack[];
+  spins?: Spin[];
+  cues?: Cue[];
+  bursts?: Burst[];
+}
+
+/** How the dice reach the server's faces (MD-0010). */
+export type Steering = "hidden" | "offscreen" | "spinSwap";
+
+export type Cost = "light" | "medium" | "heavy";
+
+export type Prop = "cup" | "spoon" | "rune";
+
+export interface DiceEffect {
+  id: EffectId;
+  meta: boolean;
+  cost: Cost;
+  steering: Steering;
+  props: Prop[];
+  /** Default pose of every node that a phase does not animate. */
+  base: Partial<
+    Record<
+      NodeName,
+      { position?: Vec3; rotation?: Vec3; scale?: number; opacity?: number }
+    >
+  >;
+  windup: Phase;
+  /** The wait loop at rest, after 1.5 s, and after 4 s. Same cycle length, same pose at cycle ends. */
+  loops: [Phase, Phase, Phase];
+  landing: Phase;
+  fizzle: Phase;
+}
+
+/** Where each die rests. Landings end here, turned only about the vertical. */
+export const REST: [Vec3, Vec3] = [
+  [-0.62, 0.5, 0.15],
+  [0.62, 0.5, -0.1],
+];
+export const REST_YAW: [number, number] = [18, -24];

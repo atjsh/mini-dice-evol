@@ -1,0 +1,30 @@
+strictPeerDependencies: true
+allowBuilds:
+  esbuild: false
+packageExtensions:
+  "@tanstack/react-router":
+    peerDependencies:
+      "@types/react": "*"
+      "@types/react-dom": "*"
+    peerDependenciesMeta:
+      "@types/react":
+        optional: true
+      "@types/react-dom":
+        optional: true
+permissions:
+  "@tanstack/react-router":
+    skills: false
+  "@tanstack/router-plugin":
+    skills: false
+# Same typescript-eslint internals as mini-dice's lock.
+overrides:
+  "@typescript-eslint/eslint-plugin": 8.72.0
+  "@typescript-eslint/parser": 8.72.0
+  "@typescript-eslint/project-service": 8.72.0
+  "@typescript-eslint/scope-manager": 8.72.0
+  "@typescript-eslint/tsconfig-utils": 8.72.0
+  "@typescript-eslint/type-utils": 8.72.0
+  "@typescript-eslint/types": 8.72.0
+  "@typescript-eslint/typescript-estree": 8.72.0
+  "@typescript-eslint/utils": 8.72.0
+  "@typescript-eslint/visitor-keys": 8.72.0
