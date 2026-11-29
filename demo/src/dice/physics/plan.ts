@@ -489,6 +489,10 @@ function settle(
   return { p: end, q: pick.qf };
 }
 
+function rectExitZ(bounds: Extract<PlayBounds, { kind: "rect" }>): number {
+  return bounds.exitZ ?? bounds.maxZ + 3.6;
+}
+
 /** A hop over the near edge towards the player and out of view. */
 function leave(
   s: State,
@@ -496,11 +500,16 @@ function leave(
   r: () => number,
   bounds: PlayBounds,
 ): State {
-  const T = 0.5;
+  const isRect = bounds.kind === "rect";
+  const T = isRect ? 0.62 : 0.5;
   // Each die has its own lane out, on its own side, so the two never cross on the way.
-  const outZ = bounds.kind === "rect" ? bounds.maxZ + 2.2 : 5.4;
-  const cx = bounds.kind === "rect" ? (bounds.minX + bounds.maxX) / 2 : 0;
-  const target: Vec3 = [cx + side * (1.3 + 0.4 * r()), 1.8, outZ];
+  const outZ = isRect ? rectExitZ(bounds) + 0.8 : 5.4;
+  const cx = isRect ? (bounds.minX + bounds.maxX) / 2 : 0;
+  const target: Vec3 = [
+    cx + side * (1.3 + 0.4 * r()),
+    isRect ? 1.2 : 1.8,
+    outZ,
+  ];
   let vy = (target[1] - s.p[1] + 0.5 * G * T * T) / T;
   const v: Vec3 = [(target[0] - s.p[0]) / T, vy, (target[2] - s.p[2]) / T];
   // Clear the rim with room to spare (circle tray mode).
@@ -632,18 +641,30 @@ export function planThrow(input: PlanInput): ThrowPlan {
       if (!flying(sim)) continue;
       const t0 = sim.flight!.t0;
       if (sim.leaving) {
-        // Out of view once past the near edge and on the way down.
-        const outEdge =
-          bounds.kind === "rect" ? bounds.maxZ + 1.6 : bounds.radius + 1.6;
-        find(
-          (x) => {
-            const st = stateAt(sim, x)!;
-            return st.p[2] > outEdge && st.p[1] < 1.5 ? -1 : 1;
-          },
-          t0,
-          sim.i,
-          "out",
-        );
+        // Out of view once past the true bottom viewport edge (rect) or near rim (circle).
+        if (bounds.kind === "rect") {
+          const outEdge = rectExitZ(bounds);
+          find(
+            (x) => {
+              const st = stateAt(sim, x)!;
+              return st.p[2] > outEdge ? -1 : 1;
+            },
+            t0,
+            sim.i,
+            "out",
+          );
+        } else {
+          const outEdge = bounds.radius + 1.6;
+          find(
+            (x) => {
+              const st = stateAt(sim, x)!;
+              return st.p[2] > outEdge && st.p[1] < 1.5 ? -1 : 1;
+            },
+            t0,
+            sim.i,
+            "out",
+          );
+        }
         continue;
       }
       find(
@@ -736,16 +757,16 @@ export function planThrow(input: PlanInput): ThrowPlan {
       const cx = bounds.kind === "rect" ? (bounds.minX + bounds.maxX) / 2 : 0;
       const cz = bounds.kind === "rect" ? (bounds.minZ + bounds.maxZ) / 2 : 0;
       const x0 = cx + (sim.i ? 0.95 : -0.95);
-      const z0 = bounds.kind === "rect" ? bounds.maxZ + 2.6 : 6.2;
+      const z0 = bounds.kind === "rect" ? rectExitZ(bounds) + 0.6 : 6.2;
       const dz = cz - z0;
       sim.flight = {
         t0: back,
         s: {
-          p: [x0, 2.6, z0],
+          p: [x0, bounds.kind === "rect" ? 2.2 : 2.6, z0],
           v: [
             -(x0 - cx) * 0.4 + (r() - 0.5) * 0.6,
-            9.5,
-            bounds.kind === "rect" ? dz * 1.35 - r() : -8.4 - r(),
+            bounds.kind === "rect" ? 10.2 : 9.5,
+            bounds.kind === "rect" ? dz * 1.15 - r() : -8.4 - r(),
           ],
           q: last.q,
           w: scale(
@@ -908,7 +929,8 @@ export function planThrow(input: PlanInput): ThrowPlan {
       }
       continue;
     }
-    if (failed(tc) || (!swapped && tc - launchAt >= LIVELY_MS)) {
+    const livelyMs = bounds.kind === "rect" ? 2400 : LIVELY_MS;
+    if (failed(tc) || (!swapped && tc - launchAt >= livelyMs)) {
       sim.leaving = true;
       cues.push({ at: tc, name: "hop", level: 2 });
       sim.flight = {

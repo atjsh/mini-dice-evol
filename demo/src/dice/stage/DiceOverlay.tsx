@@ -10,12 +10,12 @@ import {
 
 import { useI18n } from "../../i18n/I18n.tsx";
 import { useReducedMotion, useSettings } from "../../settings.ts";
+import { Spinner } from "../../ui-kit/components/spinner.tsx";
 import { useTheme } from "../../ui-kit/hooks/use-theme.ts";
 import type { ThrowController } from "../controller.ts";
 import type { PlayBounds } from "../effect.ts";
 import type { Face } from "../faces.ts";
 import type { Pose } from "../physics/plan.ts";
-import { STILL_ROLLING_AT } from "../sampler.ts";
 import Dice2D from "./Dice2D.tsx";
 import type { HoldState } from "./hold.ts";
 import type { ClientProjector, ShrinkAnim, StageStats } from "./Scene3D.tsx";
@@ -82,10 +82,20 @@ export function DiceOverlay({
   );
   const [stats, setStats] = useState<StageStats | null>(null);
   const [elapsed, setElapsed] = useState(0);
+  const [dismissedFailedId, setDismissedFailedId] = useState<number | null>(
+    null,
+  );
 
   const throwing = state?.status === "throwing";
   const failed = state?.status === "failed";
+  const failedId = failed ? state.id : null;
   const landed = state?.status === "landed" && state.th.faces;
+
+  useEffect(() => {
+    if (failedId === null) return;
+    const id = setTimeout(() => setDismissedFailedId(failedId), 3500);
+    return () => clearTimeout(id);
+  }, [failedId]);
 
   useEffect(() => {
     if (!throwing || !state) return;
@@ -114,12 +124,13 @@ export function DiceOverlay({
     [settings.haptics, reduced],
   );
 
-  const caption =
-    throwing && elapsed > STILL_ROLLING_AT
-      ? t("caption.stillRolling")
-      : failed
-        ? t("caption.failed")
-        : null;
+  const waitingSlow = throwing && elapsed > 2600;
+  const showFailed = failed && failedId !== dismissedFailedId;
+  const caption = waitingSlow
+    ? t("caption.stillRolling")
+    : showFailed
+      ? t("caption.failed")
+      : null;
 
   return (
     <div
@@ -169,7 +180,8 @@ export function DiceOverlay({
           style={{ top: topInsetPx + 14 }}
           aria-live="polite"
         >
-          <span className="rounded-full bg-popover/90 px-3.5 py-1 text-xs font-medium text-popover-foreground shadow-sm ring-1 ring-border backdrop-blur-md">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-popover/90 px-3.5 py-1 text-xs font-medium text-popover-foreground shadow-sm ring-1 ring-border backdrop-blur-md">
+            {waitingSlow ? <Spinner className="size-3" /> : null}
             {caption}
           </span>
         </div>

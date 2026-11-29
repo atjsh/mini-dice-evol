@@ -1,10 +1,11 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Face } from "../dice/faces.ts";
 import { rng } from "../dice/random.ts";
 import { useI18n, type MessageKey } from "../i18n/I18n.tsx";
 import { BOARD } from "../mock/board.ts";
 import { askSeoul } from "../mock/server.ts";
+import { useReducedMotion } from "../settings.ts";
 import { art } from "../ui/art.ts";
 import type {
   DebugInfo,
@@ -131,6 +132,12 @@ interface GameItem {
 
 const SEOUL_MS = 650;
 const BUBBLE_AFTER = 300;
+/** Delay before MapStatusBar glides to the new stop (aligned with 3D shrink handoff). */
+const MAP_ADVANCE_MS = 820;
+/** Delay after landing before the first game response bubble appears (gives 3D shrink breathing room). */
+const FIRST_BUBBLE_MS = 1050;
+/** Conversational interval between subsequent game bubbles (inspired by mini-dice-v1). */
+const BUBBLE_STEP_MS = 520;
 const RPS_MOVES = ["rock", "paper", "scissors"] as const;
 type RpsMove = (typeof RPS_MOVES)[number];
 
@@ -145,6 +152,7 @@ const nextId = (p: string) => `${p}-${++seq}`;
 
 export function useGame(initialCash = 150_000) {
   const { t, money } = useI18n();
+  const reducedMotion = useReducedMotion();
   const [items, setItems] = useState<GameItem[]>([]);
   const [position, setPosition] = useState(0);
   const [cash, setCash] = useState(initialCash);
@@ -163,6 +171,44 @@ export function useGame(initialCash = 150_000) {
     17: 8_000,
     20: 120_000,
   });
+  const pendingStepsRef = useRef<
+    { id: number; timer: ReturnType<typeof setTimeout>; run: () => void }[]
+  >([]);
+  const stepSeqRef = useRef(0);
+
+  const scheduleStep = useCallback(
+    (delayMs: number, run: () => void) => {
+      if (reducedMotion || delayMs <= 0) {
+        run();
+        return;
+      }
+      const id = ++stepSeqRef.current;
+      const timer = setTimeout(() => {
+        pendingStepsRef.current = pendingStepsRef.current.filter(
+          (s) => s.id !== id,
+        );
+        run();
+      }, delayMs);
+      pendingStepsRef.current.push({ id, timer, run });
+    },
+    [reducedMotion],
+  );
+
+  const flushPending = useCallback(() => {
+    const queued = pendingStepsRef.current;
+    if (queued.length === 0) return;
+    pendingStepsRef.current = [];
+    for (const s of queued) clearTimeout(s.timer);
+    for (const s of queued) s.run();
+  }, []);
+
+  const clearPending = useCallback(() => {
+    const queued = pendingStepsRef.current;
+    pendingStepsRef.current = [];
+    for (const s of queued) clearTimeout(s.timer);
+  }, []);
+
+  useEffect(() => clearPending, [clearPending]);
 
   const add = useCallback((it: GameItem) => setItems((xs) => [...xs, it]), []);
   const patch = useCallback(
@@ -352,8 +398,8 @@ export function useGame(initialCash = 150_000) {
     [add, changeCash, patch],
   );
 
-  const landOn = useCallback(
-    async (stop: number, ticket: number) => {
+  const buildLandSteps = useCallback(
+    (stop: number, ticket: number): (() => void)[] => {
       const s = BOARD[stop]!;
       const a = s.art ? art(s.art) : undefined;
       const r = rng(ticket * 97);
@@ -367,97 +413,88 @@ export function useGame(initialCash = 150_000) {
 
       // Boom (23) and Crash (24) affect held stock.
       if (stop === 23 || stop === 24) {
-        const cur = stockRef.current;
-        if (!cur) {
-          add({
-            id: nextId("card"),
-            side: "game",
-            kind: "card",
-            title: { key: `stop.${stop}` as MessageKey },
-            body: { key: "feed.stockNone" },
-            art: a,
-            debug: opened,
-          });
-          return;
-        }
-        const mulFactor = stop === 23 ? 1.4 + r() * 0.55 : 0.4 + r() * 0.3;
-        const newPrice = Math.max(
-          500,
-          Math.round(cur.currentPrice * mulFactor),
-        );
-        const nextStock = { ...cur, currentPrice: newPrice };
-        updateStock(nextStock);
-        add({
-          id: nextId("card"),
-          side: "game",
-          kind: "card",
-          title: { key: `stop.${stop}` as MessageKey },
-          body: {
-            key: stop === 23 ? "feed.stockBoom" : "feed.stockCrash",
-            values: { ticker: cur.ticker, price: { units: newPrice } },
+        return [
+          () => {
+            const cur = stockRef.current;
+            if (!cur) {
+              add({
+                id: nextId("card"),
+                side: "game",
+                kind: "card",
+                title: { key: `stop.${stop}` as MessageKey },
+                body: { key: "feed.stockNone" },
+                art: a,
+                debug: opened,
+              });
+              return;
+            }
+            const mulFactor = stop === 23 ? 1.4 + r() * 0.55 : 0.4 + r() * 0.3;
+            const newPrice = Math.max(
+              500,
+              Math.round(cur.currentPrice * mulFactor),
+            );
+            const nextStock = { ...cur, currentPrice: newPrice };
+            updateStock(nextStock);
+            add({
+              id: nextId("card"),
+              side: "game",
+              kind: "card",
+              title: { key: `stop.${stop}` as MessageKey },
+              body: {
+                key: stop === 23 ? "feed.stockBoom" : "feed.stockCrash",
+                values: { ticker: cur.ticker, price: { units: newPrice } },
+              },
+              tone: stop === 23 ? "good" : "bad",
+              art: a,
+              debug: opened,
+            });
           },
-          tone: stop === 23 ? "good" : "bad",
-          art: a,
-          debug: opened,
-        });
-        return;
+        ];
       }
 
       if (s.kind === "own" || s.kind === "start") {
-        let delta = 0;
-        if (s.share) delta = -Math.floor(cashRef.current * s.share);
-        else if (s.range)
-          delta = s.range[0] + Math.floor(r() * (s.range[1] - s.range[0] + 1));
-        const id = nextId("card");
-        add({
-          id,
-          side: "game",
-          kind: "card",
-          title: { key: `stop.${stop}` as MessageKey },
-          body: delta
-            ? {
-                key: delta > 0 ? "feed.gain" : "feed.loss",
-                values: { amount: { units: delta, signed: true } },
-              }
-            : undefined,
-          tone: delta >= 0 ? "good" : "bad",
-          art: a,
-          debug: opened,
-        });
-        changeCash(delta);
-        setTimeout(
-          () =>
-            patch(id, {
-              debug: {
-                ...opened,
-                layer: "confirmed",
-                state: "COMMITTED",
-                seoulMs: 410,
-                note: undefined,
-              },
-            }),
-          SEOUL_MS,
-        );
-        return;
+        return [
+          () => {
+            let delta = 0;
+            if (s.share) delta = -Math.floor(cashRef.current * s.share);
+            else if (s.range)
+              delta =
+                s.range[0] + Math.floor(r() * (s.range[1] - s.range[0] + 1));
+            const id = nextId("card");
+            add({
+              id,
+              side: "game",
+              kind: "card",
+              title: { key: `stop.${stop}` as MessageKey },
+              body: delta
+                ? {
+                    key: delta > 0 ? "feed.gain" : "feed.loss",
+                    values: { amount: { units: delta, signed: true } },
+                  }
+                : undefined,
+              tone: delta >= 0 ? "good" : "bad",
+              art: a,
+              debug: opened,
+            });
+            changeCash(delta);
+            setTimeout(
+              () =>
+                patch(id, {
+                  debug: {
+                    ...opened,
+                    layer: "confirmed",
+                    state: "COMMITTED",
+                    seoulMs: 410,
+                    note: undefined,
+                  },
+                }),
+              SEOUL_MS,
+            );
+          },
+        ];
       }
 
       if (s.kind === "rps") {
-        setRollLocked(true);
-        add({
-          id: nextId("card"),
-          side: "game",
-          kind: "card",
-          title: { key: `stop.${stop}` as MessageKey },
-          body: {
-            key: "feed.rpsPrompt",
-            values: {
-              reward: { units: 5_000, signed: true },
-              penalty: { units: -5_000, signed: true },
-            },
-          },
-          art: a,
-          debug: opened,
-        });
         const choiceId = nextId("rps");
         const play = (mine: RpsMove) => {
           patch(choiceId, { resolved: true });
@@ -507,309 +544,367 @@ export function useGame(initialCash = 150_000) {
             });
           });
         };
-        add({
-          id: choiceId,
-          side: "game",
-          kind: "choices",
-          choices: RPS_MOVES.map((m) => ({
-            id: m,
-            label: { key: RPS_KEY[m] },
-            onSelect: () => play(m),
-          })),
-        });
-        return;
+        return [
+          () => {
+            add({
+              id: nextId("card"),
+              side: "game",
+              kind: "card",
+              title: { key: `stop.${stop}` as MessageKey },
+              body: {
+                key: "feed.rpsPrompt",
+                values: {
+                  reward: { units: 5_000, signed: true },
+                  penalty: { units: -5_000, signed: true },
+                },
+              },
+              art: a,
+              debug: opened,
+            });
+          },
+          () => {
+            add({
+              id: choiceId,
+              side: "game",
+              kind: "choices",
+              choices: RPS_MOVES.map((m) => ({
+                id: m,
+                label: { key: RPS_KEY[m] },
+                onSelect: () => play(m),
+              })),
+            });
+          },
+        ];
       }
 
       if (s.kind === "coin") {
-        setRollLocked(true);
-        add({
-          id: nextId("card"),
-          side: "game",
-          kind: "card",
-          title: { key: `stop.${stop}` as MessageKey },
-          art: a,
-          debug: opened,
-        });
         const basePrize = stop === 25 ? 20_000 : stop === 27 ? 15_000 : 10_000;
-        startCoinRound(0, basePrize, ticket);
-        return;
+        return [
+          () => {
+            add({
+              id: nextId("card"),
+              side: "game",
+              kind: "card",
+              title: { key: `stop.${stop}` as MessageKey },
+              art: a,
+              debug: opened,
+            });
+          },
+          () => {
+            startCoinRound(0, basePrize, ticket);
+          },
+        ];
       }
 
       if (s.kind === "stock") {
-        add({
-          id: nextId("card"),
-          side: "game",
-          kind: "card",
-          title: { key: `stop.${stop}` as MessageKey },
-          body: stockRef.current
-            ? {
-                key: "feed.stockOwnedPrompt",
-                values: { ticker: stockRef.current.ticker },
-              }
-            : { key: "feed.stockBuyPrompt" },
-          art: a,
-          debug: opened,
-        });
-        const formId = nextId("stock-form");
-        add({
-          id: formId,
-          side: "game",
-          kind: "stockForm",
-          stockForm: {
-            mode: stockRef.current ? "manage" : "buy",
-            onBuy: (ticker, qty) => {
-              const def = STOCK_CATALOG.find((d) => d.ticker === ticker);
-              if (!def || qty <= 0) return;
-              const unitPrice =
-                stockRef.current?.ticker === ticker
-                  ? stockRef.current.currentPrice
-                  : def.price;
-              const total = unitPrice * qty;
-              if (total > cashRef.current) {
-                add({
-                  id: nextId("err"),
-                  side: "game",
-                  kind: "card",
-                  body: { key: "feed.notEnoughCash" },
-                  tone: "bad",
-                });
-                return;
-              }
-              patch(formId, { resolved: true });
-              changeCash(-total);
-              const existing = stockRef.current;
-              const next: StockHolding =
-                existing && existing.ticker === ticker
-                  ? {
-                      ...existing,
-                      shares: existing.shares + qty,
-                      costBasis: existing.costBasis + total,
-                    }
-                  : {
-                      ticker: def.ticker,
-                      name: def.name,
-                      shares: qty,
-                      startPrice: def.price,
-                      currentPrice: def.price,
-                      upDelta: def.upDelta,
-                      downDelta: def.downDelta,
-                      costBasis: total,
-                    };
-              updateStock(next);
-              add({
-                id: nextId("me"),
-                side: "me",
-                kind: "card",
-                body: {
-                  key: "feed.stockBought",
-                  values: {
-                    ticker,
-                    count: qty,
-                    amount: { units: total },
-                  },
-                },
-              });
-            },
-            onSellAll: () => {
-              const cur = stockRef.current;
-              if (!cur) return;
-              patch(formId, { resolved: true });
-              const proceeds = cur.shares * cur.currentPrice;
-              changeCash(proceeds);
-              updateStock(null);
-              add({
-                id: nextId("me"),
-                side: "me",
-                kind: "card",
-                body: {
-                  key: "feed.stockSold",
-                  values: {
-                    ticker: cur.ticker,
-                    amount: { units: proceeds, signed: true },
-                  },
-                },
-              });
-            },
+        return [
+          () => {
+            add({
+              id: nextId("card"),
+              side: "game",
+              kind: "card",
+              title: { key: `stop.${stop}` as MessageKey },
+              body: stockRef.current
+                ? {
+                    key: "feed.stockOwnedPrompt",
+                    values: { ticker: stockRef.current.ticker },
+                  }
+                : { key: "feed.stockBuyPrompt" },
+              art: a,
+              debug: opened,
+            });
           },
-        });
-        return;
+          () => {
+            const formId = nextId("stock-form");
+            add({
+              id: formId,
+              side: "game",
+              kind: "stockForm",
+              stockForm: {
+                mode: stockRef.current ? "manage" : "buy",
+                onBuy: (ticker, qty) => {
+                  const def = STOCK_CATALOG.find((d) => d.ticker === ticker);
+                  if (!def || qty <= 0) return;
+                  const unitPrice =
+                    stockRef.current?.ticker === ticker
+                      ? stockRef.current.currentPrice
+                      : def.price;
+                  const total = unitPrice * qty;
+                  if (total > cashRef.current) {
+                    add({
+                      id: nextId("err"),
+                      side: "game",
+                      kind: "card",
+                      body: { key: "feed.notEnoughCash" },
+                      tone: "bad",
+                    });
+                    return;
+                  }
+                  patch(formId, { resolved: true });
+                  changeCash(-total);
+                  const existing = stockRef.current;
+                  const next: StockHolding =
+                    existing && existing.ticker === ticker
+                      ? {
+                          ...existing,
+                          shares: existing.shares + qty,
+                          costBasis: existing.costBasis + total,
+                        }
+                      : {
+                          ticker: def.ticker,
+                          name: def.name,
+                          shares: qty,
+                          startPrice: def.price,
+                          currentPrice: def.price,
+                          upDelta: def.upDelta,
+                          downDelta: def.downDelta,
+                          costBasis: total,
+                        };
+                  updateStock(next);
+                  add({
+                    id: nextId("me"),
+                    side: "me",
+                    kind: "card",
+                    body: {
+                      key: "feed.stockBought",
+                      values: {
+                        ticker,
+                        count: qty,
+                        amount: { units: total },
+                      },
+                    },
+                  });
+                },
+                onSellAll: () => {
+                  const cur = stockRef.current;
+                  if (!cur) return;
+                  patch(formId, { resolved: true });
+                  const proceeds = cur.shares * cur.currentPrice;
+                  changeCash(proceeds);
+                  updateStock(null);
+                  add({
+                    id: nextId("me"),
+                    side: "me",
+                    kind: "card",
+                    body: {
+                      key: "feed.stockSold",
+                      values: {
+                        ticker: cur.ticker,
+                        amount: { units: proceeds, signed: true },
+                      },
+                    },
+                  });
+                },
+              },
+            });
+          },
+        ];
       }
 
       if (s.kind === "land" && s.land) {
         const record = ownersRef.current[stop];
         const owner = record?.owner ?? s.land.owner;
         const landName = record?.name ?? s.land.name;
-        add({
-          id: nextId("card"),
-          side: "game",
-          kind: "card",
-          title: { key: `stop.${stop}` as MessageKey },
-          body:
-            owner === "PlayerOne"
-              ? { key: "feed.landYours", values: { land: landName } }
-              : owner
-                ? { key: "feed.landOwned", values: { land: landName, owner } }
-                : { key: "feed.landEmpty" },
-          art: a,
-          debug: { ...opened, note: "no effect in ticket" },
-        });
-        if (owner === "PlayerOne") return;
-        if (owner) {
-          const paid = Math.min(cashRef.current, s.land.toll);
-          await viaSeoul(null, {
-            layer: "pending",
-            state: "toll",
-            ticket,
-            note: "waiting on Seoul",
-          });
-          changeCash(-paid);
-          add({
-            id: nextId("toll"),
-            side: "game",
-            kind: "card",
-            body:
-              paid < s.land.toll
-                ? {
-                    key: "feed.tollPartial",
-                    values: {
-                      owner,
-                      paid: { units: paid },
-                      toll: { units: s.land.toll },
-                    },
-                  }
-                : {
-                    key: "feed.toll",
-                    values: { owner, amount: { units: s.land.toll } },
-                  },
-            tone: "bad",
-            debug: {
-              layer: "confirmed",
-              state: "COMMITTED",
-              ticket,
-              seoulMs: SEOUL_MS,
-            },
-          });
-          return;
-        }
-
-        const formId = nextId("land-form");
         const land = s.land;
-        add({
-          id: formId,
-          side: "game",
-          kind: "landForm",
-          landForm: {
-            stop,
-            defaultName: land.name,
-            price: land.price,
-            toll: land.toll,
-            minutes: land.minutes,
-            onBuy: (customName: string) => {
-              const chosen = customName.trim() || land.name;
-              if (cashRef.current < land.price) {
-                add({
-                  id: nextId("err"),
-                  side: "game",
-                  kind: "card",
-                  body: { key: "feed.notEnoughCash" },
-                  tone: "bad",
-                });
-                return;
-              }
-              patch(formId, { resolved: true });
-              changeCash(-land.price);
-              const req = `order-${700 + ticket}`;
-              add({
-                id: nextId("me"),
-                side: "me",
-                kind: "card",
-                body: { key: "feed.landBuyTitle" },
-                debug: {
-                  layer: "pending",
-                  state: "SUBMITTED",
-                  requestId: req,
-                  intakeMs: 61,
-                },
-              });
+        const steps: (() => void)[] = [
+          () => {
+            add({
+              id: nextId("card"),
+              side: "game",
+              kind: "card",
+              title: { key: `stop.${stop}` as MessageKey },
+              body:
+                owner === "PlayerOne"
+                  ? { key: "feed.landYours", values: { land: landName } }
+                  : owner
+                    ? {
+                        key: "feed.landOwned",
+                        values: { land: landName, owner },
+                      }
+                    : { key: "feed.landEmpty" },
+              art: a,
+              debug: { ...opened, note: "no effect in ticket" },
+            });
+            if (owner && owner !== "PlayerOne") {
               void viaSeoul(null, {
                 layer: "pending",
-                state: "SUBMITTED",
-                requestId: req,
+                state: "toll",
+                ticket,
+                note: "waiting on Seoul",
               }).then(() => {
-                ownersRef.current[stop] = { owner: "PlayerOne", name: chosen };
+                const paid = Math.min(cashRef.current, land.toll);
+                changeCash(-paid);
                 add({
-                  id: nextId("won"),
+                  id: nextId("toll"),
                   side: "game",
                   kind: "card",
-                  body: {
-                    key: "feed.won",
-                    values: { land: chosen, minutes: land.minutes },
+                  body:
+                    paid < land.toll
+                      ? {
+                          key: "feed.tollPartial",
+                          values: {
+                            owner,
+                            paid: { units: paid },
+                            toll: { units: land.toll },
+                          },
+                        }
+                      : {
+                          key: "feed.toll",
+                          values: { owner, amount: { units: land.toll } },
+                        },
+                  tone: "bad",
+                  debug: {
+                    layer: "confirmed",
+                    state: "COMMITTED",
+                    ticket,
+                    seoulMs: SEOUL_MS,
                   },
-                  tone: "good",
-                  debug: { layer: "confirmed", state: "WON", requestId: req },
                 });
-                pushNotif(
-                  { key: "notifications.landTitle" },
-                  {
-                    key: "notifications.landBody",
-                    values: { land: chosen, minutes: land.minutes },
-                  },
-                  s.art,
-                );
               });
-            },
+            }
           },
-          debug: { layer: "confirmed", note: "signed offer" },
-        });
-        return;
+        ];
+
+        if (!owner) {
+          steps.push(() => {
+            const formId = nextId("land-form");
+            add({
+              id: formId,
+              side: "game",
+              kind: "landForm",
+              landForm: {
+                stop,
+                defaultName: land.name,
+                price: land.price,
+                toll: land.toll,
+                minutes: land.minutes,
+                onBuy: (customName: string) => {
+                  const chosen = customName.trim() || land.name;
+                  if (cashRef.current < land.price) {
+                    add({
+                      id: nextId("err"),
+                      side: "game",
+                      kind: "card",
+                      body: { key: "feed.notEnoughCash" },
+                      tone: "bad",
+                    });
+                    return;
+                  }
+                  patch(formId, { resolved: true });
+                  changeCash(-land.price);
+                  const req = `order-${700 + ticket}`;
+                  add({
+                    id: nextId("me"),
+                    side: "me",
+                    kind: "card",
+                    body: { key: "feed.landBuyTitle" },
+                    debug: {
+                      layer: "pending",
+                      state: "SUBMITTED",
+                      requestId: req,
+                      intakeMs: 61,
+                    },
+                  });
+                  void viaSeoul(null, {
+                    layer: "pending",
+                    state: "SUBMITTED",
+                    requestId: req,
+                  }).then(() => {
+                    ownersRef.current[stop] = {
+                      owner: "PlayerOne",
+                      name: chosen,
+                    };
+                    add({
+                      id: nextId("won"),
+                      side: "game",
+                      kind: "card",
+                      body: {
+                        key: "feed.won",
+                        values: { land: chosen, minutes: land.minutes },
+                      },
+                      tone: "good",
+                      debug: {
+                        layer: "confirmed",
+                        state: "WON",
+                        requestId: req,
+                      },
+                    });
+                    pushNotif(
+                      { key: "notifications.landTitle" },
+                      {
+                        key: "notifications.landBody",
+                        values: { land: chosen, minutes: land.minutes },
+                      },
+                      s.art,
+                    );
+                  });
+                },
+              },
+              debug: { layer: "confirmed", note: "signed offer" },
+            });
+          });
+        }
+        return steps;
       }
 
       if (s.kind === "pool" && s.fee) {
-        add({
-          id: nextId("card"),
-          side: "game",
-          kind: "card",
-          title: { key: `stop.${stop}` as MessageKey },
-          art: a,
-          debug: { ...opened, note: "no effect in ticket" },
-        });
-        await viaSeoul(null, { layer: "pending", state: "pool", ticket });
-        const goal = s.fee * 10;
-        const nextTotal = (poolTotalsRef.current[stop] ?? 0) + s.fee;
-        if (nextTotal >= goal) {
-          poolTotalsRef.current[stop] = 0;
-          changeCash(nextTotal);
-          add({
-            id: nextId("pool-win"),
-            side: "game",
-            kind: "card",
-            body: {
-              key: "feed.poolWin",
-              values: { amount: { units: nextTotal, signed: true } },
-            },
-            tone: "good",
-            debug: { layer: "confirmed", state: "COMMITTED", ticket },
-          });
-        } else {
-          poolTotalsRef.current[stop] = nextTotal;
-          changeCash(-s.fee);
-          add({
-            id: nextId("pool"),
-            side: "game",
-            kind: "card",
-            body: {
-              key: "feed.poolPay",
-              values: {
-                amount: { units: s.fee },
-                total: { units: nextTotal },
-                goal: { units: goal },
-              },
-            },
-            tone: "bad",
-            debug: { layer: "confirmed", state: "COMMITTED", ticket },
-          });
-        }
+        const fee = s.fee;
+        return [
+          () => {
+            add({
+              id: nextId("card"),
+              side: "game",
+              kind: "card",
+              title: { key: `stop.${stop}` as MessageKey },
+              art: a,
+              debug: { ...opened, note: "no effect in ticket" },
+            });
+            void viaSeoul(null, {
+              layer: "pending",
+              state: "pool",
+              ticket,
+            }).then(() => {
+              const goal = fee * 10;
+              const nextTotal = (poolTotalsRef.current[stop] ?? 0) + fee;
+              if (nextTotal >= goal) {
+                poolTotalsRef.current[stop] = 0;
+                changeCash(nextTotal);
+                add({
+                  id: nextId("pool-win"),
+                  side: "game",
+                  kind: "card",
+                  body: {
+                    key: "feed.poolWin",
+                    values: { amount: { units: nextTotal, signed: true } },
+                  },
+                  tone: "good",
+                  debug: { layer: "confirmed", state: "COMMITTED", ticket },
+                });
+              } else {
+                poolTotalsRef.current[stop] = nextTotal;
+                changeCash(-fee);
+                add({
+                  id: nextId("pool"),
+                  side: "game",
+                  kind: "card",
+                  body: {
+                    key: "feed.poolPay",
+                    values: {
+                      amount: { units: fee },
+                      total: { units: nextTotal },
+                      goal: { units: goal },
+                    },
+                  },
+                  tone: "bad",
+                  debug: { layer: "confirmed", state: "COMMITTED", ticket },
+                });
+              }
+            });
+          },
+        ];
       }
+
+      return [];
     },
     [add, changeCash, patch, pushNotif, startCoinRound, updateStock, viaSeoul],
   );
@@ -817,17 +912,24 @@ export function useGame(initialCash = 150_000) {
   /** Called when the 3D dice land. Returns the player roll bubble's DOM id for shrink-into-bubble targeting. */
   const onLanded = useCallback(
     (faces: [Face, Face]): string => {
+      flushPending();
       closeOpenForms();
       const n = faces[0] + faces[1];
       const ticket = ++rollNo.current;
       const from = positionRef.current;
       const to = (from + n) % BOARD.length;
       positionRef.current = to;
-      setPosition(to);
+
+      // Lock rolling immediately if landing on an interactive minigame so the user can't skip it.
+      const destKind = BOARD[to]!.kind;
+      if (destKind === "rps" || destKind === "coin") {
+        setRollLocked(true);
+      }
 
       // Doubles move held stock price and trigger forced sale below 1,000 units (MD-0001).
       let doubleSub: Msg | undefined;
       let forcedSale: { ticker: string; proceeds: number } | null = null;
+      let nextStockPrice: { cur: StockHolding; price: number } | null = null;
       if (faces[0] === faces[1] && stockRef.current) {
         const cur = stockRef.current;
         const even = faces[0] % 2 === 0;
@@ -840,13 +942,13 @@ export function useGame(initialCash = 150_000) {
         if (nextPrice < 1_000) {
           const proceeds = nextPrice * cur.shares;
           forcedSale = { ticker: cur.ticker, proceeds };
-          updateStock(null);
-          changeCash(proceeds);
         } else {
-          updateStock({ ...cur, currentPrice: nextPrice });
+          nextStockPrice = { cur, price: nextPrice };
         }
       }
 
+      // Beat 1 (t = 0 ms): Append ONLY the player's roll bubble so it stays stationary at the
+      // bottom of the feed while the 3D dice showcase and shrink naturally into it.
       const diceBubbleId = nextId("dice");
       add({
         id: diceBubbleId,
@@ -858,51 +960,85 @@ export function useGame(initialCash = 150_000) {
         debug: { layer: "opened", state: "OPENED", ticket, intakeMs: 58 },
       });
 
+      // Beat 2 (t = 820 ms): Advance MapStatusBar right as the 3D shrink settles.
+      scheduleStep(MAP_ADVANCE_MS, () => {
+        setPosition(to);
+        if (nextStockPrice) {
+          updateStock({
+            ...nextStockPrice.cur,
+            currentPrice: nextStockPrice.price,
+          });
+        }
+      });
+
+      // Beat 3+ (t = 1050 ms, +520 ms per bubble): Stagger game response bubbles like mini-dice-v1.
+      const steps: (() => void)[] = [];
       if (forcedSale) {
-        add({
-          id: nextId("forced-sale"),
-          side: "game",
-          kind: "card",
-          body: {
-            key: "feed.stockForcedSale",
-            values: {
-              ticker: forcedSale.ticker,
-              amount: { units: forcedSale.proceeds },
+        const fs = forcedSale;
+        steps.push(() => {
+          updateStock(null);
+          changeCash(fs.proceeds);
+          add({
+            id: nextId("forced-sale"),
+            side: "game",
+            kind: "card",
+            body: {
+              key: "feed.stockForcedSale",
+              values: {
+                ticker: fs.ticker,
+                amount: { units: fs.proceeds },
+              },
             },
-          },
-          tone: "warn",
+            tone: "warn",
+          });
         });
       }
 
       if (from + n >= BOARD.length) {
-        add({
-          id: nextId("lap"),
-          side: "game",
-          kind: "line",
-          body: {
-            key: "feed.lap",
-            values: { amount: { units: 10_000, signed: true } },
-          },
-          tone: "good",
+        steps.push(() => {
+          add({
+            id: nextId("lap"),
+            side: "game",
+            kind: "line",
+            body: {
+              key: "feed.lap",
+              values: { amount: { units: 10_000, signed: true } },
+            },
+            tone: "good",
+          });
+          changeCash(10_000);
+          pushNotif(
+            { key: "notifications.lapTitle" },
+            {
+              key: "notifications.lapBody",
+              values: { amount: { units: 10_000 } },
+            },
+            "mapStarter",
+          );
         });
-        changeCash(10_000);
-        pushNotif(
-          { key: "notifications.lapTitle" },
-          {
-            key: "notifications.lapBody",
-            values: { amount: { units: 10_000 } },
-          },
-          "mapStarter",
-        );
       }
 
-      void landOn(to, ticket);
+      steps.push(...buildLandSteps(to, ticket));
+      steps.forEach((step, idx) => {
+        scheduleStep(FIRST_BUBBLE_MS + idx * BUBBLE_STEP_MS, step);
+      });
+
       return diceBubbleId;
     },
-    [add, changeCash, closeOpenForms, landOn, pushNotif, updateStock],
+    [
+      add,
+      buildLandSteps,
+      changeCash,
+      closeOpenForms,
+      flushPending,
+      pushNotif,
+      scheduleStep,
+      updateStock,
+    ],
   );
 
   const reset = useCallback(() => {
+    clearPending();
     setItems([]);
     setPosition(0);
     positionRef.current = 0;
@@ -912,7 +1048,7 @@ export function useGame(initialCash = 150_000) {
     setRollLocked(false);
     ownersRef.current = {};
     setNotifications([]);
-  }, [initialCash, updateStock]);
+  }, [clearPending, initialCash, updateStock]);
 
   const resolve = useCallback(
     (m: Msg | undefined): string | undefined => {

@@ -649,5 +649,56 @@ describe("viewport rect bounds", () => {
           assert.deepEqual(top(final), [6, 2]);
         }
     });
+
+    it(`late reply (${name}): exits and re-enters strictly past exitZ without premature cut-off`, () => {
+      const rectWithExit: PlayBounds = {
+        ...bounds,
+        exitZ: bounds.maxZ + 3.8,
+      };
+      const th = throwOf("quickDrop", 73, 4000, [4, 5], {
+        bounds: rectWithExit,
+      });
+      const plan = planFor(EFFECTS.quickDrop, th);
+      for (const d of plan.dice) {
+        const hiddenSeg = d.segs.find((s) => s.kind === "hidden");
+        assert.ok(hiddenSeg, `${name}: expected die to leave off-screen`);
+        assert.ok(
+          hiddenSeg.p[2] >= rectWithExit.exitZ! - 1e-3,
+          `${name}: cut off prematurely at z=${hiddenSeg.p[2]} < exitZ=${rectWithExit.exitZ}`,
+        );
+        const reenterSeg = d.segs.find(
+          (s) => s.kind === "fly" && s.t0 >= hiddenSeg.t1 - 1e-3,
+        );
+        assert.ok(reenterSeg && reenterSeg.kind === "fly");
+        assert.ok(
+          reenterSeg.s.p[2] >= rectWithExit.exitZ!,
+          `${name}: re-entered on-screen at z=${reenterSeg.s.p[2]} < exitZ=${rectWithExit.exitZ}`,
+        );
+      }
+      const final = sample(EFFECTS.quickDrop, th, endOf("quickDrop", th));
+      assert.equal(final.schedule.phase, "rest");
+      assert.deepEqual(top(final), [4, 5]);
+    });
+
+    it(`failed throw (${name}): stays visible until past exitZ before ending gone`, () => {
+      const rectWithExit: PlayBounds = {
+        ...bounds,
+        exitZ: bounds.maxZ + 3.8,
+      };
+      const th = throwOf("quickDrop", 29, null, [1, 1], {
+        failedAt: 900,
+        bounds: rectWithExit,
+      });
+      const plan = planFor(EFFECTS.quickDrop, th);
+      for (const d of plan.dice) {
+        const hiddenSeg = d.segs.find((s) => s.kind === "hidden");
+        assert.ok(hiddenSeg, `${name}: failed die never hid`);
+        assert.ok(
+          hiddenSeg.p[2] >= rectWithExit.exitZ! - 1e-3,
+          `${name}: failed die cut off prematurely at z=${hiddenSeg.p[2]} < exitZ=${rectWithExit.exitZ}`,
+        );
+      }
+      assert.equal(schedule(EFFECTS.quickDrop, th, 20000).phase, "gone");
+    });
   }
 });

@@ -39,7 +39,7 @@ import {
   type PlayBounds,
 } from "../effect.ts";
 import { EFFECTS } from "../effects/index.ts";
-import { orientationFor, type Face } from "../faces.ts";
+import { FACE_NORMAL, orientationFor, type Face } from "../faces.ts";
 import {
   axisAngle,
   fromEulerDeg,
@@ -330,8 +330,45 @@ function easeOutBack(x: number): number {
   return 1 + c3 * (x - 1) ** 3 + c1 * (x - 1) ** 2;
 }
 
-function easeInOutCubic(x: number): number {
-  return x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
+function easeInOutQuart(x: number): number {
+  return x < 0.5 ? 8 * x * x * x * x : 1 - (-2 * x + 2) ** 4 / 2;
+}
+
+function smoothstep01(e0: number, e1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Quarter turns whose 3D pip layout matches Dice2D.tsx's SVG pips for each face. */
+const VALID_2D_YAWS: Record<Face, readonly number[]> = {
+  1: [0, 1, 2, 3],
+  2: [0, 2],
+  3: [1, 3],
+  4: [0, 1, 2, 3],
+  5: [0, 1, 2, 3],
+  6: [0, 2],
+};
+
+/** Camera-plane tilt matching the overlay camera's (0, H, 0.14·H) look angle so the top face turns square to the screen. */
+const CAMERA_PLANE_TILT = axisAngle([1, 0, 0], Math.atan2(0.14, 1));
+const qCand = new Quaternion();
+
+function best2DTargetQuat(
+  fromQ: Quaternion,
+  face: Face,
+  out: Quaternion,
+): Quaternion {
+  let bestDot = -1;
+  for (const k of VALID_2D_YAWS[face]) {
+    const q = mul(CAMERA_PLANE_TILT, orientationFor(face, k));
+    qCand.set(q[0], q[1], q[2], q[3]);
+    const d = Math.abs(fromQ.dot(qCand));
+    if (d > bestDot) {
+      bestDot = d;
+      out.copy(qCand);
+    }
+  }
+  return out;
 }
 
 interface DriverArgs {
@@ -610,17 +647,19 @@ function runDriver({
       1,
       Math.max(0, (now - anim.startedAt) / anim.durationMs),
     );
-    const e = easeInOutCubic(u);
+    const e = easeInOutQuart(u);
     const alpha = assets.shadowGeo.getAttribute(
       "alpha",
     ) as InstancedBufferAttribute;
     const bounds = boundsRef?.current;
     const diePx = Math.max(36, diePxRef.current);
-    if (u >= 0.82 && !anim.revealed) {
+    if (u >= 0.7 && !anim.revealed) {
       anim.revealed = true;
       anim.onReveal?.();
     }
-    const fadeOut = u > 0.84 ? Math.max(0, 1 - (u - 0.84) / 0.16) : 1;
+    const fadeOut = u > 0.74 ? Math.max(0, 1 - (u - 0.74) / 0.26) : 1;
+    const flat = 1 - 0.72 * smoothstep01(0.55, 1, u);
+    const shadowFade = Math.max(0, 1 - u / 0.65) ** 2;
 
     for (const i of [0, 1] as const) {
       const rect = targets[i];
@@ -635,7 +674,7 @@ function runDriver({
         return true;
       }
       const from = anim.from[i];
-      const arcY = Math.sin(Math.PI * u) * 0.65;
+      const arcY = Math.sin(Math.PI * u) * 0.42;
       const px = from.p[0] + (to[0] - from.p[0]) * e;
       const py = from.p[1] + (to[1] - from.p[1]) * e + arcY;
       const pz = from.p[2] + (to[2] - from.p[2]) * e;
@@ -644,17 +683,21 @@ function runDriver({
       const sc = 1 + (targetScale - 1) * e;
 
       qFrom.set(from.q[0], from.q[1], from.q[2], from.q[3]);
-      const goalQ = orientationFor(anim.faces[i], 0);
-      qTo.set(goalQ[0], goalQ[1], goalQ[2], goalQ[3]);
+      best2DTargetQuat(qFrom, anim.faces[i], qTo);
       qFrom.slerp(qTo, e);
 
+      const fn = FACE_NORMAL[anim.faces[i]];
       tmp.position.set(px, py, pz);
       tmp.quaternion.copy(qFrom);
-      tmp.scale.setScalar(sc);
+      tmp.scale.set(
+        fn[0] !== 0 ? sc * flat : sc,
+        fn[1] !== 0 ? sc * flat : sc,
+        fn[2] !== 0 ? sc * flat : sc,
+      );
       tmp.updateMatrix();
       d.setMatrixAt(i, tmp.matrix);
 
-      const b = blobShadow([px, py, pz], fadeOut * (1 - u) ** 2, sc, bounds);
+      const b = blobShadow([px, py, pz], shadowFade, sc, bounds);
       tmp.position.set(b.x, 0.012, b.z);
       tmp.scale.setScalar(b.alpha > 0.002 ? b.size : 0);
       tmp.quaternion.identity();
@@ -856,6 +899,7 @@ function syncOverlayCamera(
   const tr = hitAt(rightNdc, topNdc);
   const bl = hitAt(leftNdc, bottomNdc);
   const br = hitAt(rightNdc, bottomNdc);
+  const screenBot = hitAt(0, -1);
 
   if (tl && tr && bl && br && boundsRef) {
     const minX = Math.max(tl.x, bl.x);
@@ -863,7 +907,14 @@ function syncOverlayCamera(
     const minZ = Math.max(tl.z, tr.z);
     const maxZ = Math.min(bl.z, br.z);
     if (maxX - minX > 2.2 && maxZ - minZ > 2.2) {
-      boundsRef.current = { kind: "rect", minX, maxX, minZ, maxZ };
+      boundsRef.current = {
+        kind: "rect",
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+        exitZ: screenBot ? screenBot.z + 1.4 : maxZ + 3.6,
+      };
     }
   }
 

@@ -37,8 +37,8 @@ import { SettingsPanel } from "../ui/SettingsPanel.tsx";
 import { CashTicker, SidebarContent } from "../ui/Sidebar.tsx";
 import { Wordmark } from "../ui/Wordmark.tsx";
 
-const SHOWCASE_MS = 520;
-const SHRINK_MS = 380;
+const SHOWCASE_MS = 420;
+const SHRINK_MS = 540;
 
 function MiniDiceGame() {
   const { t } = useI18n();
@@ -153,7 +153,7 @@ function MiniDiceGame() {
           shrinkTimerRef.current = null;
           setPendingRevealId(null);
           setVisibleIdle(false);
-        }, SHRINK_MS + 250);
+        }, SHRINK_MS + 300);
       }, SHOWCASE_MS);
     },
     [cancelShrink, game, reduced],

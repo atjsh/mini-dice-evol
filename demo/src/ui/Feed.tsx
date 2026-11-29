@@ -369,21 +369,28 @@ const FeedRow = forwardRef<
           <span
             data-die-slot={`${item.id}-0`}
             className={cn(
-              "inline-flex transition-opacity duration-150",
+              "inline-flex transition-opacity duration-200",
               hideDiceSlots ? "opacity-0" : "opacity-100",
             )}
           >
-            <DieFace value={item.faces[0]} size={28} />
+            <DieFace value={item.faces[0]} size={32} />
           </span>
-          <span className="text-sm font-bold text-zinc-400">+</span>
+          <span
+            className={cn(
+              "text-sm font-bold text-zinc-400 transition-opacity duration-200",
+              hideDiceSlots ? "opacity-0" : "opacity-100",
+            )}
+          >
+            +
+          </span>
           <span
             data-die-slot={`${item.id}-1`}
             className={cn(
-              "inline-flex transition-opacity duration-150",
+              "inline-flex transition-opacity duration-200",
               hideDiceSlots ? "opacity-0" : "opacity-100",
             )}
           >
-            <DieFace value={item.faces[1]} size={28} />
+            <DieFace value={item.faces[1]} size={32} />
           </span>
         </div>
         {item.subtitle ? (

@@ -46,20 +46,45 @@ const PIPS: Record<Face, [number, number][]> = {
 };
 
 export function DieFace({ value, size = 64 }: { value: Face; size?: number }) {
-  const gradId = useId();
+  const id = useId();
+  const bodyId = `${id}-body`;
+  const rimId = `${id}-rim`;
+  const pipId = `${id}-pip`;
+  const red = value === 1;
   return (
     <svg
       viewBox="0 0 100 100"
       width={size}
       height={size}
       aria-hidden
-      className="drop-shadow-[0_2px_4px_rgba(15,23,42,0.18)]"
+      className="drop-shadow-[0_2px_5px_rgba(15,23,42,0.22)]"
     >
       <defs>
-        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+        <linearGradient id={bodyId} x1="12%" y1="6%" x2="88%" y2="94%">
           <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="100%" stopColor="#f2f4f8" />
+          <stop offset="58%" stopColor="#f8fafd" />
+          <stop offset="100%" stopColor="#ebeff6" />
         </linearGradient>
+        <linearGradient id={rimId} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+          <stop offset="55%" stopColor="#ffffff" stopOpacity="0.15" />
+          <stop offset="100%" stopColor="#cbd5e1" stopOpacity="0.35" />
+        </linearGradient>
+        <radialGradient id={pipId} cx="46%" cy="42%" r="58%">
+          {red ? (
+            <>
+              <stop offset="0%" stopColor="#d71f17" />
+              <stop offset="72%" stopColor="#ff3b30" />
+              <stop offset="100%" stopColor="#e53026" />
+            </>
+          ) : (
+            <>
+              <stop offset="0%" stopColor="#1d1d1f" />
+              <stop offset="75%" stopColor="#262629" />
+              <stop offset="100%" stopColor="#323236" />
+            </>
+          )}
+        </radialGradient>
       </defs>
       <rect
         x="4"
@@ -67,20 +92,38 @@ export function DieFace({ value, size = 64 }: { value: Face; size?: number }) {
         width="92"
         height="92"
         rx="22"
-        fill={`url(#${gradId})`}
+        fill={`url(#${bodyId})`}
         stroke="#0f172a"
-        strokeOpacity="0.1"
+        strokeOpacity="0.11"
         strokeWidth="2"
       />
-      {PIPS[value].map(([x, y]) => (
-        <circle
-          key={`${x}-${y}`}
-          cx={x}
-          cy={y}
-          r={value === 1 ? 12 : 8.5}
-          fill={value === 1 ? "#ff3b30" : "#1d1d1f"}
-        />
-      ))}
+      <rect
+        x="6.5"
+        y="6.5"
+        width="87"
+        height="87"
+        rx="19.5"
+        fill="none"
+        stroke={`url(#${rimId})`}
+        strokeWidth="2"
+      />
+      {PIPS[value].map(([x, y]) => {
+        const r = red ? 12.2 : 8.6;
+        return (
+          <g key={`${x}-${y}`}>
+            <circle cx={x} cy={y + 1.1} r={r} fill="rgba(255,255,255,0.55)" />
+            <circle cx={x} cy={y} r={r} fill={`url(#${pipId})`} />
+            <circle
+              cx={x}
+              cy={y}
+              r={r - 0.8}
+              fill="none"
+              stroke="rgba(0,0,0,0.16)"
+              strokeWidth="1.2"
+            />
+          </g>
+        );
+      })}
     </svg>
   );
 }
