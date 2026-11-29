@@ -41,7 +41,6 @@ const circling = (radius: number): DiceEffect["loops"][number] => ({
 /** A wooden spoon flings the dice off-screen; their shadows circle the board; the dice drop back in. */
 export const spoonCatapult: DiceEffect = {
   id: "spoonCatapult",
-  meta: false,
   cost: "light",
   steering: "offscreen",
   props: ["spoon"],

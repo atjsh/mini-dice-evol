@@ -2,7 +2,7 @@ import { requestRoll } from "../mock/server.ts";
 import type { EffectId } from "./effect.ts";
 import { EFFECTS, pickRandom, type EffectChoice } from "./effects/index.ts";
 import type { Face } from "./faces.ts";
-import { schedule, type Throw } from "./sampler.ts";
+import { schedule, type Grab, type Throw } from "./sampler.ts";
 
 export interface ActiveThrow {
   id: number;
@@ -21,6 +21,8 @@ export interface ThrowOptions {
   lowTier: boolean;
   /** The faces showing now. */
   from?: [Face, Face];
+  /** Grab & Drop: where the dice were let go and how fast they were moving. */
+  grab?: Grab;
 }
 
 type Listener = () => void;
@@ -51,6 +53,22 @@ export class ThrowController {
     for (const l of this.listeners) l();
   }
 
+  private upcoming: { choice: EffectChoice; id: EffectId } | null = null;
+
+  /**
+   * The effect the next throw will use. Random is decided here, before the gesture, so the
+   * stage knows whether a press should pick the dice up (Grab & Drop).
+   */
+  peek(choice: EffectChoice, lowTier: boolean): EffectId {
+    if (choice !== "random") return choice;
+    if (this.upcoming?.choice !== choice)
+      this.upcoming = {
+        choice,
+        id: pickRandom(this.history, (Math.random() * 2 ** 31) | 0, lowTier),
+      };
+    return this.upcoming.id;
+  }
+
   get busy(): boolean {
     return this.current?.status === "throwing";
   }
@@ -59,10 +77,8 @@ export class ThrowController {
   start(opts: ThrowOptions): Promise<[Face, Face] | null> {
     if (this.busy) return Promise.resolve(null);
     const seed = (Math.random() * 2 ** 31) | 0;
-    const effect =
-      opts.choice === "random"
-        ? pickRandom(this.history, seed, opts.lowTier)
-        : opts.choice;
+    const effect = this.peek(opts.choice, opts.lowTier);
+    this.upcoming = null;
     this.history = [...this.history.slice(-5), effect];
     const id = this.nextId++;
     const startedAt = performance.now();
@@ -78,6 +94,7 @@ export class ThrowController {
         faces: null,
         failedAt: null,
         from: opts.from,
+        grab: opts.grab,
       },
     };
     this.emit();

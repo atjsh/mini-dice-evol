@@ -1,8 +1,4 @@
-import {
-  EFFECT_IDS,
-  EFFECTS,
-  type EffectChoice,
-} from "../dice/effects/index.ts";
+import { EFFECT_IDS, type EffectChoice } from "../dice/effects/index.ts";
 import { FACES, type Face } from "../dice/faces.ts";
 import { useEffectiveTier } from "../dice/stage/useEffectiveTier.ts";
 import type { Tier } from "../dice/tier.ts";
@@ -95,11 +91,7 @@ export function SettingsPanel({ dev = true }: { dev?: boolean }) {
                   <span className="text-sm font-medium">
                     {id === "random" ? t("effect.random") : t(`effect.${id}`)}
                   </span>
-                  {id !== "random" && EFFECTS[id].meta ? (
-                    <span className="ml-2 rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium text-secondary-foreground uppercase">
-                      {t("effect.meta")}
-                    </span>
-                  ) : null}
+
                   {id !== "random" ? (
                     <span className="block text-xs text-muted-foreground">
                       {t(`effect.${id}.about`)}

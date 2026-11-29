@@ -11,10 +11,13 @@ import {
 } from "../src/dice/faces.ts";
 import { angleBetween, rotate } from "../src/dice/math.ts";
 import {
+  ballistic,
+  BOARD_RADIUS,
   exitTime,
   MIN_DWELL,
   sample,
   schedule,
+  type Grab,
   type Throw,
 } from "../src/dice/sampler.ts";
 
@@ -217,15 +220,111 @@ describe("determinism", () => {
 });
 
 describe("Random", () => {
-  it("never repeats, keeps meta to one in four, and skips heavy effects on a low tier", () => {
+  it("never repeats and skips heavy effects on a low tier", () => {
     const history: EffectId[] = [];
     for (let seed = 1; seed < 400; seed++) {
       const id = pickRandom(history, seed, true);
       assert.notEqual(id, history[history.length - 1]);
-      if (EFFECTS[id].meta)
-        assert.ok(!history.slice(-3).some((h) => EFFECTS[h].meta));
       assert.notEqual(EFFECTS[id].cost, "heavy");
       history.push(id);
+    }
+  });
+});
+
+describe("Grab & Drop", () => {
+  const effect = EFFECTS.grabDrop;
+  const GRABS: Grab[] = [
+    // Held still in the middle.
+    {
+      at: [
+        [-0.55, 2.2, 0.4],
+        [0.55, 2.3, 0.3],
+      ],
+      vel: [
+        [0, 0, 0],
+        [0, 0, 0],
+      ],
+    },
+    // Flicked hard to the right from the left edge.
+    {
+      at: [
+        [-2.2, 2.2, 0],
+        [-1.1, 2.3, 0],
+      ],
+      vel: [
+        [9, 0, -3],
+        [9, 0, -3],
+      ],
+    },
+    // Thrown up and away from the camera.
+    {
+      at: [
+        [0, 2.6, 1.5],
+        [1, 2.7, 1.4],
+      ],
+      vel: [
+        [-1, 2, -4],
+        [-1, 2, -4],
+      ],
+    },
+  ];
+  const grabbed = (g: Grab, faces: [Face, Face], latency: number): Throw => ({
+    ...landed("grabDrop", faces, latency),
+    grab: g,
+  });
+
+  it("starts exactly where the dice were let go", () => {
+    for (const g of GRABS) {
+      const f = sample(effect, grabbed(g, [1, 2], 60), 0);
+      for (const [i, node] of (["die0", "die1"] as const).entries())
+        for (let k = 0; k < 3; k++)
+          assert.ok(Math.abs(f.nodes[node].position[k]! - g.at[i]![k]!) < 1e-6);
+    }
+  });
+
+  it("falls under gravity: never below the floor, never off the board", () => {
+    for (const g of GRABS)
+      for (const i of [0, 1] as const)
+        for (let t = 0; t <= 2; t += 0.01) {
+          const p = ballistic(g.at[i], g.vel[i], t);
+          assert.ok(p[1] >= 0.5 - 1e-9, `below the floor at ${t}s`);
+          assert.ok(Math.hypot(p[0], p[2]) <= BOARD_RADIUS + 1e-9);
+        }
+  });
+
+  it("lands on all 36 face pairs from any grab", () => {
+    for (const g of GRABS)
+      for (const a of FACES)
+        for (const b of FACES)
+          for (const latency of [0, 1500, 8000]) {
+            const th = grabbed(g, [a, b], latency);
+            const end = schedule(effect, th, 0).landingEndsAt!;
+            const f = sample(effect, th, end + 50);
+            assert.deepEqual([topFace(f.dice[0]), topFace(f.dice[1])], [a, b]);
+          }
+  });
+
+  it("no visible jump at phase boundaries from any grab", () => {
+    for (const g of GRABS) {
+      const th = grabbed(g, [6, 2], 5000);
+      const w = effect.windup.duration;
+      const p = effect.loops[0].duration;
+      for (const at of [w, w + p, w + 2 * p, schedule(effect, th, 0).exitAt!]) {
+        const x = sample(effect, th, at - 0.01);
+        const y = sample(effect, th, at + 0.01);
+        for (const node of ["die0", "die1"] as const) {
+          const pa = x.nodes[node].position;
+          const pb = y.nodes[node].position;
+          const move = Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
+          assert.ok(
+            move < 0.05,
+            `${node} jumps ${move.toFixed(2)} at ${at} ms`,
+          );
+          assert.ok(
+            angleBetween(x.nodes[node].rotation, y.nodes[node].rotation) < 3,
+          );
+        }
+      }
     }
   });
 });

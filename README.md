@@ -46,7 +46,7 @@ What travels clear, signed or encrypted is in [MD-0002](proposals/0002-player-ap
 | [MD-0007](proposals/0007-two-device-sync.md) | Two-device sync | Awaiting review | MD-0002 | A player's devices exchange signed snapshots over WebRTC. |
 | [MD-0008](proposals/0008-activity-feed-and-push.md) | Activity feed and push | Awaiting review | MD-0001 | V1's activity records and push, extended to draw results. |
 | [MD-0009](proposals/0009-game-screen.md) | Game screen | Draft | MD-0002, MD-0010, MD-0011, MD-0012 | V1's layout, made playful, with a dice stage under the thumb. |
-| [MD-0010](proposals/0010-dice-and-the-throw.md) | Dice and the throw | Draft | MD-0005, MD-0009 | Swipe up to throw; six effects that always land on the server's faces. |
+| [MD-0010](proposals/0010-dice-and-the-throw.md) | Dice and the throw | Draft | MD-0005, MD-0009 | Swipe up, or pick the dice up and let go; five effects that always land on the server's faces. |
 | [MD-0011](proposals/0011-waiting-states.md) | Waiting states | Draft | MD-0002, MD-0005, MD-0006 | One "…" bubble for players; a debug display for developers. |
 | [MD-0012](proposals/0012-languages-and-currency.md) | Languages and currency | Draft | MD-0002, MD-0008 | ICU catalogs for four targets; units of $0.001 shown in the player's currency. |
 
@@ -61,7 +61,7 @@ Suggested build order: MD-0001, MD-0006, MD-0002, MD-0012, MD-0008, MD-0003, MD-
 | Page | Shows |
 |---|---|
 | [Game screen](https://atjsh.github.io/mini-dice-evol/#/game) | MD-0009 and MD-0011: the playful v1 layout, the "…" bubble, the debug display |
-| [Dice](https://atjsh.github.io/mini-dice-evol/#/dice) | MD-0010: six effects, any reply delay, any device tier, forced faces |
+| [Dice](https://atjsh.github.io/mini-dice-evol/#/dice) | MD-0010: five effects, any reply delay, any device tier, forced faces |
 | [Waiting states](https://atjsh.github.io/mini-dice-evol/#/states) | MD-0011: plain and debug display side by side |
 | [Languages & money](https://atjsh.github.io/mini-dice-evol/#/i18n) | MD-0012: the device's language followed live; units shown in any currency; the rates editor |
 
@@ -76,7 +76,7 @@ pnpm test       # dice engine, currency and catalog checks
 
 | | |
 |---|---|
-| ![Phone](diagrams/screen-phone.png) | ![Cup Slam](diagrams/throw-cup-slam.png) ![Dice Council](diagrams/throw-council.png) |
+| ![Phone](diagrams/screen-phone.png) | ![Cup Slam](diagrams/throw-cup-slam.png) ![Held dice](diagrams/throw-held.png) |
 
 ## Player scenarios
 

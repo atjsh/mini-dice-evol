@@ -27,7 +27,7 @@ Players know v1's screen ([`reference/v1-screens`](../reference/v1-screens/READM
 | Header | Top | Top | Cash in the display currency ([MD-0012](0012-languages-and-currency.md)), settings |
 | Feed | Middle, scrolls | Left column | Results as cards from the game and bubbles from the player, as in v1 |
 | Stop strip | Above the stage | Right column, above the stage | The current stop and the next six, with v1's art |
-| Dice stage | Bottom, under the thumb | Right column, bottom | The 3D dice ([MD-0010](0010-dice-and-the-throw.md)); swipe up to throw |
+| Dice stage | Bottom, under the thumb | Right column, bottom | The 3D dice ([MD-0010](0010-dice-and-the-throw.md)); swipe up to throw, or pick them up and let go |
 
 The roll button of v1 becomes the stage itself: the whole stage is the target, so a throw never needs aiming.
 
@@ -39,7 +39,6 @@ The roll button of v1 becomes the stage itself: the whole stage is the target, s
 | Cash changes | The counter ticks to the new amount | One tween, number only |
 | The token moves | The strip slides to the new stop | One staggered tween |
 | The dice land | The sum pops above them | CSS keyframes |
-| Under the Feed effect | The feed cards bulge as the dice pass beneath | One staggered tween |
 
 Reduced motion turns all of these off. Nothing animates layout, so nothing forces a reflow per frame.
 

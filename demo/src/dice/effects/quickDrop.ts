@@ -29,7 +29,6 @@ const loop = (
 /** Short toss, hover-spin, one bounce. The light default for low-end devices. */
 export const quickDrop: DiceEffect = {
   id: "quickDrop",
-  meta: false,
   cost: "light",
   steering: "spinSwap",
   props: [],

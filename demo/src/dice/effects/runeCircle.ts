@@ -44,7 +44,6 @@ const hover = (
 /** A magic circle draws itself; the dice float, spin, and snap down onto their faces. */
 export const runeCircle: DiceEffect = {
   id: "runeCircle",
-  meta: false,
   cost: "medium",
   steering: "spinSwap",
   props: ["rune"],

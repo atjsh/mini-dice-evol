@@ -1,5 +1,4 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { gsap } from "gsap";
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import {
   BufferAttribute,
@@ -10,24 +9,36 @@ import {
   MeshBasicMaterial,
   MeshMatcapMaterial,
   Object3D,
+  Plane,
   PlaneGeometry,
   Quaternion,
+  Raycaster,
   RingGeometry,
   SphereGeometry,
+  Vector2,
   Vector3,
+  type Camera,
   type Group,
   type Mesh,
 } from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 
 import type { ThrowController } from "../controller.ts";
-import { REST, REST_YAW } from "../effect.ts";
+import { REST, REST_YAW, type DiceEffect } from "../effect.ts";
 import { EFFECTS } from "../effects/index.ts";
 import { orientationFor, type Face } from "../faces.ts";
 import { fromEulerDeg, mul, type Quat } from "../math.ts";
 import { rng } from "../random.ts";
-import { burstsBetween, cuesBetween, sample, type Frame } from "../sampler.ts";
+import {
+  burstsBetween,
+  clampHeld,
+  cuesBetween,
+  sample,
+  type Frame,
+  type Throw,
+} from "../sampler.ts";
 import { TIERS, type Tier } from "../tier.ts";
+import { HOLD_Y, type HoldState } from "./hold.ts";
 import { blob, dieAtlas, matcap, runeRing } from "./textures.ts";
 
 export interface StageStats {
@@ -43,6 +54,8 @@ interface Props {
   onStats?: (s: StageStats) => void;
   /** Freeze the throw at this many ms after the gesture (golden frames, screenshots). */
   frozenAt?: number;
+  /** Grab & Drop: the pointer while the player holds the dice. */
+  hold?: RefObject<HoldState>;
 }
 
 /** Remaps a box's six face groups into the 3×2 atlas and merges them into one group. */
@@ -134,30 +147,38 @@ interface DriverArgs {
     rune: RefObject<Mesh | null>;
   };
   controller: ThrowController;
-  invalidate: () => void;
+  /** Renders one frame now. Called at most once per animation frame. */
+  draw: () => void;
+  camera: Camera;
   onCue: (name: string, level: number) => void;
   restFaces: [Face, Face];
   cap: number;
   frozenAt?: number;
+  hold?: RefObject<HoldState>;
 }
 
-/** Runs on GSAP's ticker; renders only while a throw or particles are moving. Returns a cleanup. */
+/**
+ * Runs once per display frame on its own requestAnimationFrame loop (GSAP's shared ticker skips
+ * frames above 240 Hz); renders only while something moves. Returns a cleanup.
+ */
 function runDriver({
   assets,
   refs,
   controller,
-  invalidate,
+  draw,
+  camera,
   onCue,
   restFaces,
   cap,
   frozenAt,
+  hold,
 }: DriverArgs): () => void {
   const particles: Particle[] = [];
   let lastT = 0;
   let lastId = -1;
   let settled = false;
 
-  const apply = (f: Frame | null) => {
+  const apply = (f: Frame | null, effect: DiceEffect | null = null) => {
     const d = refs.dice.current;
     const s = refs.shadows.current;
     if (!d || !s) return;
@@ -199,7 +220,6 @@ function runDriver({
     d.instanceMatrix.needsUpdate = true;
     s.instanceMatrix.needsUpdate = true;
 
-    const effect = f ? EFFECTS[controller.state!.effect] : null;
     const placeProp = (
       obj: Object3D | null,
       name: "cup" | "spoon" | "rune",
@@ -221,11 +241,67 @@ function runDriver({
     placeProp(refs.rune.current, "rune", assets.runeMat);
   };
 
+  const ray = new Raycaster();
+  const ndc = new Vector2();
+  const plane = new Plane(new Vector3(0, 1, 0), -HOLD_Y);
+  const hit = new Vector3();
+  let wasHeld = false;
+
+  /** Grab & Drop: float the dice under the pointer and measure how fast they move. */
+  const holdFrame = (h: HoldState, now: number) => {
+    ndc.set(h.ndc[0], h.ndc[1]);
+    ray.setFromCamera(ndc, camera);
+    if (!ray.ray.intersectPlane(plane, hit)) return;
+    const c = clampHeld([hit.x, HOLD_Y, hit.z]);
+    h.samples.push({ t: now, p: c });
+    while (h.samples.length > 2 && now - h.samples[0]!.t > 100)
+      h.samples.shift();
+    const first = h.samples[0]!;
+    const dt = (now - first.t) / 1000;
+    h.vel =
+      dt > 0.008
+        ? [(c[0] - first.p[0]) / dt, 0, (c[2] - first.p[2]) / dt]
+        : [0, 0, 0];
+    const bob = Math.sin(now / 160) * 0.05;
+    h.at = [
+      clampHeld([c[0] - 0.55, HOLD_Y + bob, c[2] + 0.05]),
+      clampHeld([c[0] + 0.55, HOLD_Y + 0.1 - bob, c[2] - 0.05]),
+    ];
+    const held: Throw = {
+      seed: 1,
+      energy: 1,
+      resultAt: null,
+      faces: null,
+      failedAt: null,
+      from: restFaces,
+      grab: {
+        at: h.at,
+        vel: [
+          [0, 0, 0],
+          [0, 0, 0],
+        ],
+      },
+    };
+    apply(sample(EFFECTS.grabDrop, held, 0), EFFECTS.grabDrop);
+  };
+
   const tick = () => {
     const c = controller.state;
     const now =
       frozenAt !== undefined && c ? c.startedAt + frozenAt : performance.now();
     let render = false;
+    const h = hold?.current;
+    const throwing = c?.status === "throwing";
+    if (h?.active && !throwing) {
+      holdFrame(h, now);
+      wasHeld = true;
+      render = true;
+    } else if (wasHeld && !throwing) {
+      // Let go without a throw (cooldown, too short): back to rest.
+      wasHeld = false;
+      apply(null);
+      render = true;
+    } else if (throwing) wasHeld = false;
     if (c && c.id !== lastId) {
       lastId = c.id;
       lastT = 0;
@@ -250,7 +326,7 @@ function runDriver({
         assets.sparkMat.color.set(b.color);
       }
       lastT = t;
-      apply(sample(effect, c.th, t));
+      apply(sample(effect, c.th, t), effect);
       if (frozenAt === undefined) controller.tick(now);
       // A frozen frame is drawn once and then held.
       settled =
@@ -282,22 +358,25 @@ function runDriver({
       for (let k = 0; k < cap; k++) sp.setMatrixAt(k, hidden);
       sp.instanceMatrix.needsUpdate = true;
     }
-    if (render) invalidate();
+    if (render) draw();
   };
 
   // The canvas may not be sized on the first call; draw the resting dice again on the next frames.
   apply(null);
-  invalidate();
+  draw();
   let frames = 0;
   let raf = requestAnimationFrame(function warm() {
     if (!controller.state) apply(null);
-    invalidate();
+    draw();
     if (++frames < 3) raf = requestAnimationFrame(warm);
   });
-  gsap.ticker.add(tick);
+  let loop = requestAnimationFrame(function frame() {
+    tick();
+    loop = requestAnimationFrame(frame);
+  });
   return () => {
     cancelAnimationFrame(raf);
-    gsap.ticker.remove(tick);
+    cancelAnimationFrame(loop);
   };
 }
 
@@ -314,9 +393,11 @@ function Stage({
   onCue,
   onStats,
   frozenAt,
+  hold,
 }: Props) {
   const spec = TIERS[tier];
-  const invalidate = useThree((s) => s.invalidate);
+  const advance = useThree((s) => s.advance);
+  const camera = useThree((s) => s.camera);
   const dice = useRef<InstancedMesh>(null);
   const shadows = useRef<InstancedMesh>(null);
   const sparks = useRef<InstancedMesh>(null);
@@ -338,25 +419,32 @@ function Stage({
         assets,
         refs: { dice, shadows, sparks, cup, spoon, rune },
         controller,
-        invalidate,
+        // frameloop="never": the driver renders exactly once per animation frame, only when
+        // something moved, with no second scheduling pass.
+        draw: () => advance(performance.now()),
+        camera,
         onCue,
         restFaces,
         cap: spec.particles,
         frozenAt,
+        hold,
       }),
     [
       assets,
       controller,
-      invalidate,
+      advance,
+      camera,
       onCue,
       restFaces,
       spec.particles,
       frozenAt,
+      hold,
     ],
   );
 
   return (
     <>
+      <color attach="background" args={["#000000"]} />
       <mesh rotation-x={-Math.PI / 2} position-y={-0.001}>
         <circleGeometry args={[3.7, 48]} />
         <meshBasicMaterial color="#18181b" />
@@ -434,17 +522,19 @@ function Stats({ onStats }: { onStats: (s: StageStats) => void }) {
   return null;
 }
 
-/** The 3D dice stage. One canvas, rendered only while something moves (`frameloop="demand"`). */
+/** The 3D dice stage. One canvas, rendered by the driver only while something moves (`frameloop="never"`). */
 export default function Scene3D(props: Props) {
   const spec = TIERS[props.tier];
   return (
     <Canvas
-      frameloop="demand"
+      frameloop="never"
       dpr={[1, spec.dprCap]}
       gl={{
         antialias: spec.antialias,
-        alpha: true,
-        powerPreference: props.tier === 1 ? "low-power" : "default",
+        // Opaque: no blending with the page behind the canvas on every frame.
+        alpha: false,
+        stencil: false,
+        powerPreference: props.tier === 1 ? "low-power" : "high-performance",
       }}
       camera={{ position: [0, 7.6, 6.4], fov: 38, near: 0.1, far: 60 }}
       onCreated={({ camera }) => camera.lookAt(0, 0, 0.5)}

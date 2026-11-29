@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { gsap } from "gsap";
 import { Settings2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ThrowController } from "../dice/controller.ts";
 import { DiceStage } from "../dice/stage/DiceStage.tsx";
@@ -84,45 +84,9 @@ function StopStrip({ position }: { position: number }) {
 function Game() {
   const { t } = useI18n();
   const settings = useSettings();
-  const reduced = useReducedMotion();
   const controller = useMemo(() => new ThrowController(), []);
   const { feed, position, cash, onLanded } = useGame();
   const [open, setOpen] = useState(false);
-  const [lump, setLump] = useState(false);
-  const list = useRef<HTMLOListElement>(null);
-
-  // Under the Feed (MD-0010, meta): the dice travel under the feed cards, which bulge as they pass.
-  const wave = useCallback(() => {
-    const rows = list.current ? [...list.current.children].reverse() : [];
-    if (reduced || !rows.length) return;
-    gsap.fromTo(
-      rows,
-      { y: 0, scale: 1 },
-      {
-        y: -7,
-        scale: 1.025,
-        duration: 0.14,
-        yoyo: true,
-        repeat: 1,
-        stagger: 0.05,
-        ease: "sine.inOut",
-      },
-    );
-  }, [reduced]);
-  const onCue = useCallback(
-    (name: string) => {
-      if (name === "feed:enter") setLump(true);
-      if (
-        name === "feed:enter" ||
-        name === "feed:lump" ||
-        name === "feed:wiggle"
-      )
-        wave();
-      if (name === "feed:pop" || name === "feed:lost") setLump(false);
-    },
-    [wave],
-  );
-
   return (
     <div className="mx-auto grid h-[calc(100svh-49px)] max-w-6xl grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto_minmax(280px,42svh)] bg-v1-bg text-v1-text lg:grid-cols-[minmax(0,1fr)_440px] lg:grid-rows-[auto_1fr_auto] lg:gap-x-4 lg:px-4 lg:pb-4">
       <div className="flex items-center justify-between px-4 py-2 lg:col-span-2">
@@ -143,12 +107,7 @@ function Game() {
       </div>
 
       <section className="relative min-h-0 lg:row-span-2">
-        {lump ? (
-          <p className="absolute inset-x-0 top-1 z-10 text-center text-xs font-medium text-v1-meta">
-            {t("feed.lumpHint")}
-          </p>
-        ) : null}
-        <Feed items={feed} debug={settings.debug} listRef={list} />
+        <Feed items={feed} debug={settings.debug} />
       </section>
 
       <div className="border-y border-white/10 bg-v1-panel lg:col-start-2 lg:row-start-2 lg:self-end lg:rounded-xl lg:border lg:border-0">
@@ -157,7 +116,6 @@ function Game() {
 
       <DiceStage
         controller={controller}
-        onCue={onCue}
         onLanded={onLanded}
         showStats={settings.debug}
         className="m-3 lg:col-start-2 lg:row-start-3 lg:m-0 lg:h-[420px]"

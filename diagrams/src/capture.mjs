@@ -89,13 +89,13 @@ const shots = {
     await page.screenshot({ path: join(OUT, "screen-settings.png") });
     await ctx.close();
   },
-  // MD-0010: frozen frames of each effect, the slow-reply loop, Under the Feed on the real screen.
+  // MD-0010: frozen frames of each effect, the slow-reply loop, the held dice of Grab & Drop.
   async "throw-frames"() {
     const sets = {
       cupSlam: "0,150,300,700,1060,1260,1560",
       spoonCatapult: "0,120,250,360,640,1200,1700",
       runeCircle: "0,200,450,760,1000,1300",
-      // Under the Feed and Dice Council are captured on the real screen instead (below).
+      grabDrop: "0,180,330,560,800,1250,1600",
       quickDrop: "0,150,400,700,950,1200",
     };
     for (const [effect, ts] of Object.entries(sets)) {
@@ -112,24 +112,20 @@ const shots = {
     await page.screenshot({ path: join(OUT, "throw-slow-reply.png"), fullPage: true });
     await ctx.close();
   },
-  async "throw-under-the-feed"() {
-    const { page, ctx } = await open("/game", { width: 1280, height: 820, settings: { effect: "quickDrop", faces: [2, 2] } });
-    await throwDice(page);
-    await throwDice(page);
-    await page.evaluate(() => {
-      const s = JSON.parse(localStorage.getItem("md-settings"));
-      localStorage.setItem("md-settings", JSON.stringify({ ...s, effect: "underTheFeed", latency: 4000 }));
-    });
-    await page.reload();
-    await page.waitForTimeout(900);
-    await throwDice(page, 1700);
-    await page.screenshot({ path: join(OUT, "throw-under-the-feed.png") });
-    await ctx.close();
-  },
-  async "throw-council"() {
-    const { page, ctx } = await open("/dice", { width: 1280, height: 900, settings: { effect: "diceCouncil", latency: 1500, faces: [3, 3] } });
-    await throwDice(page, 1300);
-    await page.locator('[role="button"][tabindex="0"]').first().screenshot({ path: join(OUT, "throw-council.png") });
+  async "throw-held"() {
+    // Press on the stage, drag: the dice float under the cursor until they are let go.
+    const { page, ctx } = await open("/dice", { width: 1280, height: 900, settings: { effect: "grabDrop", faces: [6, 6] } });
+    const stage = page.locator('[role="button"][tabindex="0"]').first();
+    const box = await stage.boundingBox();
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.6);
+    await page.mouse.down();
+    for (let k = 1; k <= 12; k++) {
+      await page.mouse.move(box.x + box.width * (0.5 - k * 0.012), box.y + box.height * (0.6 - k * 0.012));
+      await page.waitForTimeout(30);
+    }
+    await page.waitForTimeout(200);
+    await stage.screenshot({ path: join(OUT, "throw-held.png") });
+    await page.mouse.up();
     await ctx.close();
   },
   async "throw-picker"() {

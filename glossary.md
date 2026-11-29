@@ -70,12 +70,11 @@ Order states: an opened ticket goes `OPENED` → `COMMITTED`. A choice goes `SUB
 | **Throw** | The gesture (swipe up, drag up, Space, Enter, ↑) and the animation that follows: windup, wait loop, touchdown, rest (or fizzle). `TakeAction` is sent when the finger lifts. | | |
 | **Touchdown** | The part of a throw that brings the dice down onto the server's faces. Called `landing` in the effect data. | | |
 | **Fizzle** | How a throw ends when its request failed: the dice come back; the client retries with the same ticket and request ID. | | |
-| **Meta effect** | A throw effect that plays with the app's own screen (Under the Feed, Dice Council). Bound by the fourth-wall rule in [MD-0010](proposals/0010-dice-and-the-throw.md). | | |
 | **Golden frame** | One frame of an effect frozen at a given time and seed, compared across platforms. | | |
 | **Stop strip** | The row of the current stop and the next ones above the dice stage. | stop list | |
 | **Card**, **bubble** | A result from the game (card, left) and the player's own action (bubble, right) in the feed. The "…" bubble is the game typing. | message | |
 | **Layer** | One of the client's three kinds of state: confirmed, opened, pending ([MD-0002](proposals/0002-player-api.md#what-the-client-keeps)). | | |
-| **Throw effect** | How a throw looks: one of six at launch, or Random. Chosen per device. | | |
+| **Throw effect** | How a throw looks: one of five at launch, or Random. Chosen per device. | | |
 | **Wait loop** | The part of a throw that repeats until Intake's reply arrives. | | |
 | **Steering** | Choosing the die's orientation so the server's face lands on top: hidden, off-screen or spin-swap. | | |
 | **Device tier** | T0 to T3: how much the dice stage draws on this device. T0 is 2D. | | |

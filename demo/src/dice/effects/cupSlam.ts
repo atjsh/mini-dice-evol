@@ -41,7 +41,6 @@ const shake = (amp: number, hop: number): DiceEffect["loops"][number] => ({
 /** Shake a cup with the dice inside, slam it down, lift it. The dice are hidden while they are steered. */
 export const cupSlam: DiceEffect = {
   id: "cupSlam",
-  meta: false,
   cost: "light",
   steering: "hidden",
   props: ["cup"],

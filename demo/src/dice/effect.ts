@@ -4,12 +4,7 @@
 import type { Vec3 } from "./math.ts";
 
 export type EffectId =
-  | "cupSlam"
-  | "spoonCatapult"
-  | "runeCircle"
-  | "underTheFeed"
-  | "diceCouncil"
-  | "quickDrop";
+  "cupSlam" | "spoonCatapult" | "runeCircle" | "grabDrop" | "quickDrop";
 
 export type Ease = "linear" | "in" | "out" | "inOut" | "outBack" | "outBounce";
 
@@ -18,6 +13,11 @@ export interface Key<T> {
   t: number;
   v: T;
   ease?: Ease;
+  /**
+   * For positions: `v` is an offset from where the die was grabbed ("grab") or where it
+   * came down after the fall ("drop"), which differ per throw (Grab & Drop).
+   */
+  anchor?: "grab" | "drop";
 }
 
 export type NodeName =
@@ -32,6 +32,8 @@ export interface NodeTrack {
   opacity?: Key<number>[];
   /** Height above rest is multiplied by the throw's energy (0.7–1.3). */
   energy?: boolean;
+  /** Position follows a gravity fall from the grab point with the release velocity. */
+  ballistic?: boolean;
 }
 
 /** A constant spin over the phase, applied after the node's rotation track. */
@@ -44,7 +46,7 @@ export interface Spin {
 
 export interface Cue {
   t: number;
-  /** Sound, haptic or UI hook, e.g. "slam", "feed:lump", "council:line". */
+  /** Sound, haptic or UI hook, e.g. "slam", "clack". */
   name: string;
 }
 
@@ -73,7 +75,8 @@ export type Prop = "cup" | "spoon" | "rune";
 
 export interface DiceEffect {
   id: EffectId;
-  meta: boolean;
+  /** The player holds the dice under a finger or the cursor before letting go (Grab & Drop). */
+  held?: boolean;
   cost: Cost;
   steering: Steering;
   props: Prop[];
