@@ -67,7 +67,7 @@ Order states: an opened ticket goes `OPENED` → `COMMITTED`. A choice goes `SUB
 | Term | Meaning | V1 name | Replaces |
 |---|---|---|---|
 | **Dice stage** | The area at the bottom of the game screen where the dice rest and are thrown. The whole stage is the throw target. | roll button | |
-| **Throw** | The gesture (swipe up, drag up, Space, Enter, ↑) and the animation that follows: windup, wait loop, touchdown, rest (or fizzle). `TakeAction` is sent when the finger lifts. | | |
+| **Throw** | The gesture (swipe up, drag up, press and let go, Space, Enter, ↑) and the dice's motion that follows, to rest (or fizzle). `TakeAction` is sent when the finger lifts, or, for Grab & Drop, on the press ([MD-0010](proposals/0010-dice-and-the-throw.md#input)). | | |
 | **Touchdown** | The part of a throw that brings the dice down onto the server's faces. Called `landing` in the effect data. | | |
 | **Fizzle** | How a throw ends when its request failed: the dice come back; the client retries with the same ticket and request ID. | | |
 | **Golden frame** | One frame of an effect frozen at a given time and seed, compared across platforms. | | |

@@ -356,6 +356,46 @@ describe("physical", () => {
   });
 });
 
+describe("chained throws", () => {
+  it("each throw starts where the last ended, and still never sinks, overlaps or misses a face", () => {
+    let rest: Throw["rest"];
+    for (let n = 0; n < 120; n++) {
+      const id = EFFECT_IDS[(n * 7) % EFFECT_IDS.length]!;
+      const faces: [Face, Face] = [
+        (1 + (n % 6)) as Face,
+        (1 + ((n * 5) % 6)) as Face,
+      ];
+      const reply = [60, 60, 60, 900, 2600][n % 5]!;
+      const th = throwOf(id, 1000 + n, reply, faces, { rest });
+      const end = endOf(id, th);
+      for (let t = 0; t <= end; t += 4) {
+        const f = sample(EFFECTS[id], th, t);
+        const [a, b] = [f.nodes.die0, f.nodes.die1];
+        if (a.opacity > 0.05 && b.opacity > 0.05)
+          assert.ok(
+            overlap(a.position, f.dice[0], b.position, f.dice[1]) < 0.01,
+            `throw ${n} (${id}): dice overlap at ${t} ms`,
+          );
+        for (const [i, d] of [a, b].entries())
+          if (
+            d.opacity > 0.05 &&
+            Math.hypot(d.position[0], d.position[2]) < TRAY_RADIUS
+          )
+            assert.ok(
+              d.position[1] - restHeight(f.dice[i]!) > -1e-3,
+              `throw ${n} (${id}): die ${i} sinks at ${t} ms`,
+            );
+      }
+      const f = sample(EFFECTS[id], th, end);
+      assert.deepEqual(top(f), faces, `throw ${n} (${id})`);
+      rest = [
+        { p: f.nodes.die0.position, q: f.dice[0] },
+        { p: f.nodes.die1.position, q: f.dice[1] },
+      ];
+    }
+  });
+});
+
 describe("variety and determinism", () => {
   it("the same seed and time give the same frame", () => {
     for (const id of EFFECT_IDS)

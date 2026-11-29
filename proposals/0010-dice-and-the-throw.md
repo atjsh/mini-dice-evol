@@ -32,7 +32,7 @@ The player throws two 3D dice, by swiping up or by picking them up and letting g
 
 GSAP's Observer reads touch and pointer. A swipe's speed sets the throw's energy (0.7–1.3): how hard the dice are thrown, never the result.
 
-**Grab & Drop.** When the next throw is Grab & Drop (Random decides before the press), pressing the stage picks the dice up and sends the request. The dice rise from where they lay and follow the finger or cursor on a spring: they lag, lean into the motion and sway a little. Letting go throws them with the speed and lean the spring gave them; the reply is almost always in by then. A key press lifts the dice for 200 ms and lets go. A press during the cooldown or a throw does nothing; a cancelled touch lets go where the dice are. Captions ("Still rolling…") count from the release. On tier 0 the 2D dice do not float; press and release still throws.
+**Grab & Drop.** When the next throw is Grab & Drop (Random decides before the press), pressing the stage picks the dice up and sends the request. The dice rise from where they lay and follow the finger or cursor on a spring: they lag, lean into the motion and sway a little. Letting go throws them with the speed and lean the spring gave them (up to 9 units/s across), spinning as hard as the hand moved; the reply is almost always in by then. A gentle drop hardly spins, so the dice cannot be steered in the air: their first bounce stays lively, spins them up, and they are steered in that hop. A key press lifts the dice for 200 ms and lets go. A press during the cooldown or a throw does nothing; a cancelled touch lets go where the dice are. Captions ("Still rolling…") count from the release. On tier 0 the 2D dice do not float; press and release still throws.
 
 ### Real dice
 
@@ -41,9 +41,9 @@ Each die is a rigid body: a unit cube with rounded edges, of unit mass. A throw 
 | Rule | Detail |
 |---|---|
 | Flight | A parabola under one gravity (60 die-widths/s², about a tenth of real, so throws read) and a constant spin. Only a contact changes velocity or spin. |
-| Contact | An impulse at the corners actually touching the felt, the rim or the other die (sequential impulses, restitution and Coulomb friction). A corner hit kicks sideways and spins; a flat hit does not. The lowest point never goes below the felt. |
+| Contact | An impulse at the corners actually touching the felt, the rim or the other die (sequential impulses, restitution and Coulomb friction). A corner hit kicks sideways and spins; a flat hit does not. The lowest point never goes below the felt. While the reply is out, contacts are lively (see Late replies). |
 | Settling | Once a bounce is low, the die tips over its bottom edge onto the face nearest up, rocks back a little and lies flat, sliding to a stop. If the other die is in the way it falls onto another face, or is knocked aside and settles on a later contact. |
-| Where it ends | Wherever the throw takes it, inside the rim. The next throw starts from there. |
+| Where it ends | Wherever the throw takes it, inside the rim. The next throw starts from there; scripted moves (a flick, a lift, a hop into the spoon) keep each die on its own side so the two never cross. |
 | Purity | The plan is a function of the effect, the seed, where the dice lay, the release and the reply or failure time. Random numbers are drawn per die and per contact, so a later reply never changes what happened before it. Sampling a plan at a time is pure, so dropped frames and golden frames are free. |
 
 ### Late replies
@@ -51,7 +51,7 @@ Each die is a rigid body: a unit cube with rounded edges, of unit mass. A throw 
 | Reply | Thrown dice (Quick Drop, Grab & Drop) | Cup Slam | Spoon Catapult | Rune Circle |
 |---|---|---|---|---|
 | In flight (the usual 60 ms) | Steered in the air; they bounce and settle | Steered under the cup | Steered out of sight | Steered while hovering |
-| Later, up to about 2 s | Contacts stay lively: the dice keep tumbling and rebound off the rim | The cup keeps sliding on the felt, busier after 1.5 s and 4 s | The dice stay up, out of sight | The dice keep hovering, spinning faster after 1.5 s and 4 s |
+| Later, up to about 2 s | Contacts stay lively: each bounce is given at least a small hop, a fast spin and some travel (energy real dice would not have; it keeps them moving and steerable), and they rebound off the rim | The cup keeps sliding on the felt, busier after 1.5 s and 4 s | The dice stay up, out of sight | The dice keep hovering, spinning faster after 1.5 s and 4 s |
 | Later still | They hop off the table towards the player, out of view, and are thrown back in once the reply is in | Same | Same | Same |
 | Failed | They hop off the table and do not come back; [MD-0011](0011-waiting-states.md) shows Retry | The cup lifts on nothing | They do not come back | They drift towards the player and fade |
 
@@ -67,7 +67,7 @@ Each die is drawn as `q(t) · S`: `q` is the physical turn, `S` one of the cube'
 |---|---|
 | When | Only while the die is out of sight (under the cup, above the view, off the table), or in flight spinning at least 1,500°/s with 30 ms of that blur on one side of the switch. Never blended: a blend passes through shapes that are not the cube's, which is how corners end up in the felt. |
 | Before settling | A die only settles after its steering has switched. Until then its contacts stay lively. |
-| Checked | The demo's tests ([`demo/tests/dice.test.ts`](../demo/tests/dice.test.ts)): all five effects × 36 face pairs × six reply times land flat on the right faces inside the tray; a sweep of reply times and failures never sinks a die, overlaps the dice, switches in plain view, settles before switching or changes the past; flight is pure gravity with constant spin; nothing jumps or pops. |
+| Checked | The demo's tests (including 120 throws chained, each from where the last ended) ([`demo/tests/dice.test.ts`](../demo/tests/dice.test.ts)): all five effects × 36 face pairs × six reply times land flat on the right faces inside the tray; a sweep of reply times and failures never sinks a die, overlaps the dice, switches in plain view, settles before switching or changes the past; flight is pure gravity with constant spin; nothing jumps or pops. |
 
 ### Effects as data
 

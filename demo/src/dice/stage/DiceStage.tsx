@@ -13,15 +13,12 @@ import {
 import { useI18n } from "../../i18n/I18n.tsx";
 import { useReducedMotion, useSettings } from "../../settings.ts";
 import type { ThrowController } from "../controller.ts";
+import { REST, REST_YAW } from "../effect.ts";
 import { EFFECTS } from "../effects/index.ts";
-import type { Face } from "../faces.ts";
+import { orientationFor, type Face } from "../faces.ts";
+import { fromEulerDeg, mul, type Quat, type Vec3 } from "../math.ts";
 import type { Pose } from "../physics/plan.ts";
-import {
-  DEFAULT_GRAB,
-  ESCALATE_AT,
-  STILL_ROLLING_AT,
-  type Grab,
-} from "../sampler.ts";
+import { ESCALATE_AT, STILL_ROLLING_AT, type Grab } from "../sampler.ts";
 import Dice2D from "./Dice2D.tsx";
 import { createHold } from "./hold.ts";
 import type { StageStats } from "./Scene3D.tsx";
@@ -122,9 +119,23 @@ export function DiceStage({
 
   // The gesture handler reads the latest of these, so it subscribes once: re-subscribing in
   // the middle of a hold would lose the press, and the dice would never be let go.
-  const latest = useRef({ start, ready, effect: settings.effect, tier });
+  const latest = useRef({
+    start,
+    ready,
+    effect: settings.effect,
+    tier,
+    rest,
+    restFaces,
+  });
   useEffect(() => {
-    latest.current = { start, ready, effect: settings.effect, tier };
+    latest.current = {
+      start,
+      ready,
+      effect: settings.effect,
+      tier,
+      rest,
+      restFaces,
+    };
   });
 
   // Two gestures, both read by GSAP's Observer:
@@ -141,14 +152,30 @@ export function DiceStage({
         -((y - r.top) / r.height) * 2 + 1,
       ];
     };
+    // Where the dice lie now (the last rest, or the default spots).
+    const lying = () => {
+      const { rest, restFaces } = latest.current;
+      return {
+        at: [0, 1].map((i) => rest?.[i]?.p ?? REST[i]!) as [Vec3, Vec3],
+        rot: [0, 1].map(
+          (i) =>
+            rest?.[i]?.q ??
+            mul(
+              fromEulerDeg([0, REST_YAW[i]!, 0]),
+              orientationFor(restFaces[i]!),
+            ),
+        ) as [Quat, Quat],
+      };
+    };
     // Let go: thrown from where the spring holds the dice, as they move.
     const letGo = () => {
       h.active = false;
       setHolding(false);
       controller.release({
-        at: h.at ?? DEFAULT_GRAB.at,
+        // Let go before the first held frame: from where the dice lie.
+        at: h.at ?? lying().at,
         vel: h.vel,
-        rot: h.rot ?? undefined,
+        rot: h.rot ?? lying().rot,
       });
     };
     const cancel = () => {
@@ -284,7 +311,7 @@ export function DiceStage({
 
       {caption ? (
         <p
-          className="absolute inset-x-0 top-3 text-center text-sm font-medium text-v1-dim"
+          className={`absolute inset-x-0 text-center text-sm font-medium text-v1-dim ${showStats ? "top-11" : "top-3"}`}
           aria-live="polite"
         >
           {caption}

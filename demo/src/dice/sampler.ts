@@ -82,11 +82,11 @@ export const DEFAULT_GRAB: Grab = {
 /** Held dice stay over the felt, inside this radius. */
 export const BOARD_RADIUS = 2.4;
 
-/** Clamps a release velocity to what a hand can give a die. */
+/** Clamps a release velocity to what a hand can give a die (the rim holds the rest). */
 export function clampVelocity(v: Vec3): Vec3 {
   const h = Math.hypot(v[0], v[2]);
-  const k = h > 4 ? 4 / h : 1;
-  return [v[0] * k, Math.max(-2, Math.min(2.5, v[1])), v[2] * k];
+  const k = h > 9 ? 9 / h : 1;
+  return [v[0] * k, Math.max(-4, Math.min(6, v[1])), v[2] * k];
 }
 
 /** Clamps a held position to the space above the board. */

@@ -1,6 +1,6 @@
 // How each physical effect starts its dice, and the plan → sampler glue (MD-0010).
 
-import { restHeight, ROUND } from "../cube.ts";
+import { contact, restHeight, ROUND } from "../cube.ts";
 import { REST, REST_YAW, TRAY_RADIUS, type DiceEffect } from "../effect.ts";
 import {
   CUP_COVER,
@@ -108,7 +108,7 @@ function turn(from: Quat, to: Quat, ms: number): (t: number) => Quat {
  * A hop under gravity from `a` to `b` (both lying flat, so turning about the vertical keeps
  * the lowest point on or above the felt), over [t0, t0 + ms].
  */
-function hop(a: Pose, b: Pose, t0: number, ms: number): Seg {
+function hop(a: Pose, b: Pose, t0: number, ms: number, over = 0): Seg {
   const T = ms / 1000;
   const v: Vec3 = [
     (b.p[0] - a.p[0]) / T,
@@ -125,7 +125,11 @@ function hop(a: Pose, b: Pose, t0: number, ms: number): Seg {
       return {
         p: [
           a.p[0] + v[0] * tau,
-          a.p[1] + v[1] * tau - 0.5 * G * tau * tau,
+          // `over`: lifted higher by hand, to pass over the other die.
+          a.p[1] +
+            v[1] * tau -
+            0.5 * G * tau * tau +
+            over * 4 * (tau / T) * (1 - tau / T),
           a.p[2] + v[2] * tau,
         ],
         q: q(t - t0),
@@ -193,6 +197,14 @@ function flick(pose: Pose, fly: State): { seg: Seg; launch: State } {
   };
 }
 
+/**
+ * Which side each die goes to (−1 left, +1 right): the side it is on now, so scripted moves
+ * (a flick, a lift, a hop into a seat) never make the two cross.
+ */
+export function sidesOf(rest: [Pose, Pose]): [-1 | 1, -1 | 1] {
+  return rest[0].p[0] <= rest[1].p[0] ? [-1, 1] : [1, -1];
+}
+
 /** Where the dice lie before the throw: the last throw's rest, or the default spots. */
 export function restPoses(th: Throw): [Pose, Pose] {
   if (th.rest) return th.rest;
@@ -219,6 +231,25 @@ function tumble(v: Vec3, r: () => number, top = 0.6): Vec3 {
   return scale(axis, SWAP_SPIN * (1.12 + 0.35 * r()));
 }
 
+/**
+ * The spin dice leave the hand with: from how fast the hand moved (a fling spins hard, a
+ * gentle drop hardly at all), about the axis across the motion. A slow die cannot be steered
+ * (MD-0010), so its first bounce stays lively, spins it up, and it is steered in that hop.
+ */
+function handSpin(v: Vec3, r: () => number): Vec3 {
+  const speed = Math.hypot(v[0], v[1], v[2]);
+  const rate = Math.min(SWAP_SPIN * 1.45, 2 + speed * 2.6);
+  const h = Math.hypot(v[0], v[2]);
+  const across =
+    h > 0.3 ? unit(cross(UP, [v[0], 0, v[2]])) : unit([1, 0, r() - 0.5]);
+  const axis = unit([
+    across[0] + (r() - 0.5) * 0.4,
+    (r() - 0.5) * 0.4,
+    across[2] + (r() - 0.5) * 0.4,
+  ]);
+  return scale(axis, rate);
+}
+
 /** Where the reply stands for a throw: the time it came (or failed), or null. */
 const replyOf = (th: Throw) =>
   th.faces && th.resultAt !== null ? th.resultAt : null;
@@ -233,7 +264,7 @@ function plannedToss(th: Throw, full: boolean): Placed {
     // The time to fall from the release height (flick lift ≈ 0.9) back to the felt, and the
     // horizontal speed that reaches the spot in that time.
     const target: Vec3 = [
-      (i ? 1 : -1) * (0.85 + 0.3 * r()),
+      sidesOf(rest)[i]! * (0.85 + 0.3 * r()),
       0,
       -0.2 - 0.6 * r(),
     ];
@@ -277,9 +308,18 @@ function plannedRelease(th: Throw, full: boolean): Placed {
   // A key press: lifted from where the dice lie to the hand's height, then let go.
   if (th.releasedAt === undefined && !th.grab) {
     const r = rng(th.seed * 13 + 5);
+    // To the hand's height above the middle, the pair kept along the line it lay on, so
+    // the dice draw no closer than they may (1.56 apart) and never cross.
+    const dir = across(rest);
+    const mid = within(scale(add(rest[0].p, rest[1].p), 0.5), 1.6);
+    const spot = (i: number): Vec3 => [
+      mid[0] + dir[0] * (i ? 0.78 : -0.78),
+      DEFAULT_GRAB.at[i as 0 | 1][1],
+      mid[2] + dir[2] * (i ? 0.78 : -0.78),
+    ];
     const lift = [0, 1].map((i) => {
       const from = rest[i]!;
-      const to = DEFAULT_GRAB.at[i as 0 | 1];
+      const to = spot(i);
       return {
         kind: "script" as const,
         t0: 0,
@@ -301,10 +341,10 @@ function plannedRelease(th: Throw, full: boolean): Placed {
     if (!full && replyOf(th) === null && th.failedAt === null)
       return { ...pending([[lift[0]!], [lift[1]!]]), validUntil: LIFT_MS };
     const launch = [0, 1].map((i) => ({
-      p: DEFAULT_GRAB.at[i as 0 | 1],
+      p: spot(i),
       q: rest[i]!.q,
       v: [0, 0, 0] as Vec3,
-      w: tumble([0, 0, 0], r, 0.75),
+      w: handSpin([0, 0, 0], r),
     })) as [State, State];
     return {
       ...planThrow({
@@ -335,7 +375,7 @@ function plannedRelease(th: Throw, full: boolean): Placed {
   const r = rng(th.seed * 13 + 5);
   const launch = held.map((h, i) => {
     const v = clampVelocity(g.vel[i as 0 | 1]);
-    return { p: h.p, q: h.q, v, w: tumble(v, r, 0.75) };
+    return { p: h.p, q: h.q, v, w: handSpin(v, r) };
   }) as [State, State];
   return {
     ...planThrow({
@@ -664,8 +704,16 @@ function plannedSpoon(effect: DiceEffect, th: Throw): Placed {
       [1, 0, 0],
       (-armAngle(Math.min(1, ms / SPOON_WINDUP)) * Math.PI) / 180,
     );
+  // Seats by the shorter total hop (so the two hops never cross), taken one after the
+  // other, the nearer die first.
+  const seatFlat = (k: 0 | 1) => add(pivot, SEAT[k]);
+  const far = (i: number, k: 0 | 1) =>
+    Math.hypot(rest[i]!.p[0] - seatFlat(k)[0], rest[i]!.p[2] - seatFlat(k)[2]);
+  const seatOf: [0 | 1, 0 | 1] =
+    far(0, 0) + far(1, 1) <= far(0, 1) + far(1, 0) ? [0, 1] : [1, 0];
+  const nearer = far(0, seatOf[0]) <= far(1, seatOf[1]) ? 0 : 1;
   const seatAt = (i: number, ms: number) =>
-    add(pivot, rotate(arm(ms), SEAT[i as 0 | 1]));
+    add(pivot, rotate(arm(ms), SEAT[seatOf[i as 0 | 1]]));
   // Squared up in the bowl, so no corner leaves it.
   const seated = [0, 1].map((i) => {
     const f = flatten(rest[i]!.q);
@@ -693,7 +741,7 @@ function plannedSpoon(effect: DiceEffect, th: Throw): Placed {
       180 /
       ((2 * dt) / 1000);
     const v: Vec3 = [
-      (i ? 1 : -1) * (0.3 + 0.6 * r()),
+      (SEAT[seatOf[i as 0 | 1]][0] < 0 ? -1 : 1) * (0.3 + 0.6 * r()),
       27 + 3 * r(),
       -(1.5 + 1.5 * r()),
     ];
@@ -704,6 +752,37 @@ function plannedSpoon(effect: DiceEffect, th: Throw): Placed {
       w: [-da, (r() - 0.5) * 6, (r() - 0.5) * 6],
     };
   };
+  // One hop after the other; the order (and, if both orders would touch, a hop lifted over
+  // the other die) chosen so the dice never meet on the way in.
+  const hopsFor = (first: number, over: number) =>
+    [0, 1].map((i) =>
+      i === first
+        ? [
+            hop(rest[i]!, seated[i]!, 0, hopEnd / 2),
+            still(seated[i]!, hopEnd / 2, hopEnd),
+          ]
+        : [
+            still(rest[i]!, 0, hopEnd / 2),
+            hop(rest[i]!, seated[i]!, hopEnd / 2, hopEnd / 2, over),
+          ],
+    );
+  const clearOf = (h: Seg[][]) => {
+    for (let t = 0; t <= hopEnd; t += 2) {
+      const [a, b] = h.map((segs) => {
+        const seg = segs.find((g) => t < g.t1) ?? segs[segs.length - 1]!;
+        return (seg as Extract<Seg, { kind: "script" }>).at(t);
+      });
+      if (contact(a!.p, a!.q, b!.p, b!.q, 1.03, 1.03).depth > 0) return false;
+    }
+    return true;
+  };
+  const hops =
+    [
+      hopsFor(nearer, 0),
+      hopsFor(1 - nearer, 0),
+      hopsFor(nearer, 1.7),
+      hopsFor(1 - nearer, 1.7),
+    ].find(clearOf) ?? hopsFor(nearer, 1.7);
   const before = [0, 1].map((i) => {
     const up = launchOf(i);
     // Out of sight once well above the board.
@@ -714,7 +793,7 @@ function plannedSpoon(effect: DiceEffect, th: Throw): Placed {
     }
     const gone = fly(up, out / 1000);
     return [
-      hop(rest[i]!, seated[i]!, 0, hopEnd),
+      ...hops[i]!,
       {
         kind: "script" as const,
         t0: hopEnd,

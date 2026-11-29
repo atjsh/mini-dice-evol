@@ -303,8 +303,21 @@ function runDriver({
   let lastT = 0;
   let lastId = -1;
   let settled = false;
+  // A throw that already ended when the driver (re)starts, e.g. as the dice come to rest and
+  // the resting pose changes: it is drawn at rest, its cues and bursts are not played again.
+  const ended = controller.state;
+  if (ended && ended.status !== "throwing") {
+    lastId = ended.id;
+    settled = true;
+  }
+  /** After a failed throw the dice are put back where they lay, fading in (ms), or null. */
+  let returning: number | null = null;
 
-  const apply = (f: Frame | null, effect: DiceEffect | null = null) => {
+  const apply = (
+    f: Frame | null,
+    effect: DiceEffect | null = null,
+    fade = 1,
+  ) => {
     const d = refs.dice.current;
     const s = refs.shadows.current;
     if (!d || !s) return;
@@ -319,7 +332,7 @@ function runDriver({
         ? f.dice[i]
         : (rest?.[i]?.q ??
           mul(fromEulerDeg([0, REST_YAW[i], 0]), orientationFor(restFaces[i])));
-      const op = node?.opacity ?? 1;
+      const op = (node?.opacity ?? 1) * fade;
       const sc = node?.scale ?? 1;
       if (op < 0.02) {
         d.setMatrixAt(i, hidden);
@@ -394,6 +407,10 @@ function runDriver({
         rest?.[i]?.q ??
         mul(fromEulerDeg([0, REST_YAW[i], 0]), orientationFor(restFaces[i])),
     }));
+    const dx = base[1]!.p[0] - base[0]!.p[0];
+    const dz = base[1]!.p[2] - base[0]!.p[2];
+    const dl = Math.hypot(dx, dz);
+    const dir: Vec3 = dl > 1e-6 ? [dx / dl, 0, dz / dl] : [1, 0, 0];
     if (h.last === 0 || !h.at) {
       h.at = [[...base[0]!.p], [...base[1]!.p]] as [Vec3, Vec3];
       h.vel = [
@@ -404,9 +421,15 @@ function runDriver({
     }
     ndc.set(h.ndc[0], h.ndc[1]);
     ray.setFromCamera(ndc, camera);
-    const c = ray.ray.intersectPlane(plane, hit)
-      ? clampHeld([hit.x, HOLD_Y, hit.z])
-      : clampHeld([0, HOLD_Y, 0]);
+    // The pair's middle stays within 1.4 of the tray's, so both held dice stay in view
+    // even on a narrow stage.
+    const raw: Vec3 = ray.ray.intersectPlane(plane, hit)
+      ? [hit.x, HOLD_Y, hit.z]
+      : [0, HOLD_Y, 0];
+    const rh = Math.hypot(raw[0], raw[2]);
+    const c = clampHeld(
+      rh > 1.4 ? [(raw[0] * 1.4) / rh, HOLD_Y, (raw[2] * 1.4) / rh] : raw,
+    );
     const dt = Math.min(0.05, Math.max(0, (now - h.last) / 1000));
     h.last = now;
     // Critically damped (a touch under): ω 16 rad/s settles in about a quarter second.
@@ -416,9 +439,10 @@ function runDriver({
     for (const i of [0, 1] as const) {
       const sway = Math.sin(now / (170 + i * 37) + i) * 0.06;
       const target: Vec3 = [
-        c[0] + (i ? 0.78 : -0.78),
+        // The pair kept along the line it lay on, so the two never cross.
+        c[0] + dir[0] * (i ? 0.78 : -0.78),
         c[1] + sway,
-        c[2] + (i ? -0.05 : 0.05),
+        c[2] + dir[2] * (i ? 0.78 : -0.78),
       ];
       const p = h.at[i];
       const v = h.vel[i];
@@ -500,6 +524,14 @@ function runDriver({
       // A frozen frame is drawn once and then held.
       settled =
         frozenAt !== undefined || controller.state?.status !== "throwing";
+      if (frozenAt === undefined && controller.state?.status === "failed")
+        returning = now;
+      render = true;
+    } else if (returning !== null) {
+      // The request failed and the dice left the table: put them back, fading in.
+      const k = Math.min(1, (now - returning) / 350);
+      apply(null, null, k);
+      if (k >= 1) returning = null;
       render = true;
     }
     // Particles: stateless motion from their birth time.
