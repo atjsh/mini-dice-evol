@@ -21,6 +21,7 @@ import {
   Vector2,
   Vector3,
   type Camera,
+  type CanvasTexture,
   type Group,
   type Mesh,
 } from "three";
@@ -54,7 +55,7 @@ import { HOLD_Y, type HoldState } from "./hold.ts";
 import { blobShadow } from "./shadow.ts";
 import {
   dieAtlas,
-  dieBump,
+  dieNormal,
   feltTex,
   matcap,
   runeRing,
@@ -174,18 +175,41 @@ function spoonOutside() {
   return merged;
 }
 
+/**
+ * Ivory die material with tangent-space pip normals and geometric-normal horizon clamping:
+ * a concave pip on a shadowed side face can darken (cavity shadow) but cannot catch direct
+ * matcap highlights from behind the die.
+ */
+function dieMaterial(mc: CanvasTexture) {
+  const m = new MeshMatcapMaterial({
+    matcap: mc,
+    map: dieAtlas(),
+    // The pips are sunk into the faces.
+    normalMap: dieNormal(),
+    normalScale: new Vector2(0.85, 0.85),
+    transparent: true,
+  });
+  m.customProgramCacheKey = () => "die-matcap-horizon";
+  m.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "vec3 outgoingLight = diffuseColor.rgb * matcapColor.rgb;",
+      `#ifdef USE_MATCAP
+        vec2 geoUv = vec2( dot( x, nonPerturbedNormal ), dot( y, nonPerturbedNormal ) ) * 0.495 + 0.5;
+        vec3 geoMatcap = texture2D( matcap, geoUv ).rgb;
+        float lit = smoothstep( 0.45, 0.82, dot( geoMatcap, vec3( 0.2126, 0.7152, 0.0722 ) ) );
+        matcapColor.rgb = min( matcapColor.rgb, mix( geoMatcap, max( matcapColor.rgb, geoMatcap ), lit ) );
+      #endif
+      vec3 outgoingLight = diffuseColor.rgb * matcapColor.rgb;`,
+    );
+  };
+  return m;
+}
+
 function makeAssets() {
   const mc = matcap();
   return {
     dieGeo: atlasBox(),
-    dieMat: new MeshMatcapMaterial({
-      matcap: mc,
-      map: dieAtlas(),
-      // The pips are sunk into the faces.
-      bumpMap: dieBump(),
-      bumpScale: 3,
-      transparent: true,
-    }),
+    dieMat: dieMaterial(mc),
     shadowGeo: shadowPlane(),
     shadowMat: shadowMaterial(),
     feltGeo: new CircleGeometry(TRAY_RADIUS, 72).rotateX(-Math.PI / 2),

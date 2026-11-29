@@ -68,23 +68,22 @@ export function dieAtlas(size = 256): CanvasTexture {
       const cx = x + px * size;
       const cy = y + py * size;
       const r = size * (red ? 0.12 : 0.085);
-      // Engraved, lit from the top left: a dark hollow whose lower-right inner wall
-      // catches the light as a thin crescent.
-      g.save();
+      // Rotation-invariant cavity shading: deeper in the centre of the hollow, letting the
+      // 3D normal map and matcap supply the directional highlight consistently at any yaw.
+      const pip = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+      if (red) {
+        pip.addColorStop(0, "#9e1f19");
+        pip.addColorStop(0.72, "#bf2c23");
+        pip.addColorStop(1, "#ad241d");
+      } else {
+        pip.addColorStop(0, "#101014");
+        pip.addColorStop(0.72, "#1c1c22");
+        pip.addColorStop(1, "#15151a");
+      }
+      g.fillStyle = pip;
       g.beginPath();
       g.arc(cx, cy, r, 0, Math.PI * 2);
-      g.clip();
-      g.fillStyle = red ? "#a3221b" : "#141418";
-      g.fillRect(cx - r, cy - r, 2 * r, 2 * r);
-      g.beginPath();
-      g.arc(cx + r * 0.22, cy + r * 0.24, r, 0, Math.PI * 2);
-      g.fillStyle = red ? "#e2483d" : "#4b4a52";
       g.fill();
-      g.beginPath();
-      g.arc(cx + r * 0.06, cy + r * 0.07, r * 0.92, 0, Math.PI * 2);
-      g.fillStyle = red ? "#c22e25" : "#1d1d22";
-      g.fill();
-      g.restore();
     }
   });
   const tex = new CanvasTexture(c);
@@ -94,34 +93,69 @@ export function dieAtlas(size = 256): CanvasTexture {
   return tex;
 }
 
-/** Height of each face for the bump map: flat ivory, with the pips sunk into it. */
-export function dieBump(size = 256): CanvasTexture {
+const smoothstep = (e0: number, e1: number, x: number): number => {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * Tangent-space normal map for the die atlas: flat (0, 0, 1) across the ivory, with concave
+ * spherical-cap normals strictly inside each pip's painted radius so grazing side faces never
+ * bleed bright highlights onto the surrounding ivory.
+ */
+export function dieNormal(size = 256): CanvasTexture {
+  const w = size * 3;
+  const h = size * 2;
   const c = document.createElement("canvas");
-  c.width = size * 3;
-  c.height = size * 2;
+  c.width = w;
+  c.height = h;
   const g = c.getContext("2d")!;
-  g.fillStyle = "#ffffff";
-  g.fillRect(0, 0, c.width, c.height);
+  const img = g.createImageData(w, h);
+  const data = img.data;
+  for (let k = 0; k < data.length; k += 4) {
+    data[k] = 128;
+    data[k + 1] = 128;
+    data[k + 2] = 255;
+    data[k + 3] = 255;
+  }
   ATLAS_ORDER.forEach((face, i) => {
-    const x = (i % 3) * size;
-    const y = Math.floor(i / 3) * size;
+    const ox = (i % 3) * size;
+    const oy = Math.floor(i / 3) * size;
     const red = face === 1;
     for (const [px, py] of PIPS[face]!) {
-      const cx = x + px * size;
-      const cy = y + py * size;
-      const r = size * (red ? 0.12 : 0.085);
-      const grad = g.createRadialGradient(cx, cy, 0, cx, cy, r * 1.08);
-      grad.addColorStop(0, "#000000");
-      grad.addColorStop(0.7, "#202020");
-      grad.addColorStop(0.92, "#9a9a9a");
-      grad.addColorStop(1, "#ffffff");
-      g.fillStyle = grad;
-      g.beginPath();
-      g.arc(cx, cy, r * 1.08, 0, Math.PI * 2);
-      g.fill();
+      const cx = ox + px * size;
+      const cy = oy + py * size;
+      // Stay strictly inside the painted pip (r) so bilinear filtering and mipmaps never
+      // perturb the ivory rim outside the hollow.
+      const rInner = size * (red ? 0.12 : 0.085) * 0.96;
+      const x0 = Math.max(ox, Math.floor(cx - rInner));
+      const x1 = Math.min(ox + size - 1, Math.ceil(cx + rInner));
+      const y0 = Math.max(oy, Math.floor(cy - rInner));
+      const y1 = Math.min(oy + size - 1, Math.ceil(cy + rInner));
+      for (let y = y0; y <= y1; y++) {
+        const uy = (y + 0.5 - cy) / rInner;
+        for (let x = x0; x <= x1; x++) {
+          const ux = (x + 0.5 - cx) / rInner;
+          const d = Math.hypot(ux, uy);
+          if (d >= 1) continue;
+          const edgeFade = 1 - smoothstep(0.82, 1, d);
+          // Concave dimple: right wall (+ux) faces left (-nx); bottom wall (+uy in canvas, -v)
+          // faces up (+ny in OpenGL tangent space with flipY = true).
+          const nx = -ux * 0.72 * edgeFade;
+          const ny = uy * 0.72 * edgeFade;
+          const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+          const k = (y * w + x) * 4;
+          data[k] = Math.round((nx * 0.5 + 0.5) * 255);
+          data[k + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+          data[k + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+        }
+      }
     }
   });
-  return new CanvasTexture(c);
+  g.putImageData(img, 0, 0);
+  const tex = new CanvasTexture(c);
+  tex.anisotropy = 4;
+  return tex;
 }
 
 /** A soft studio matcap in neutral ivory, so the dice look lit without lights. */
