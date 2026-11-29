@@ -86,7 +86,8 @@ export function fizzleFrom(
       node,
       position: [
         { t: 0, v: from[i]! },
-        { t: 1, v: [from[i]![0] * 0.5, 2.6, 5.4], ease: "in" },
+        // Straight back towards the player, keeping their spacing so they never touch.
+        { t: 1, v: [from[i]![0], 2.6, 5.4], ease: "in" },
       ],
       opacity: [
         { t: 0, v: 1 },

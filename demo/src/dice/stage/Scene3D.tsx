@@ -2,9 +2,9 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import {
   BufferAttribute,
-  CylinderGeometry,
   DoubleSide,
   InstancedMesh,
+  LatheGeometry,
   Matrix4,
   MeshBasicMaterial,
   MeshMatcapMaterial,
@@ -14,7 +14,6 @@ import {
   Quaternion,
   Raycaster,
   RingGeometry,
-  SphereGeometry,
   Vector2,
   Vector3,
   type Camera,
@@ -39,6 +38,7 @@ import {
 } from "../sampler.ts";
 import { TIERS, type Tier } from "../tier.ts";
 import { HOLD_Y, type HoldState } from "./hold.ts";
+import { blobShadow } from "./shadow.ts";
 import { blob, dieAtlas, matcap, runeRing } from "./textures.ts";
 
 export interface StageStats {
@@ -101,13 +101,35 @@ function makeAssets() {
       transparent: true,
       depthWrite: false,
     }),
-    cupGeo: new CylinderGeometry(1.05, 1.3, 1.64, 28),
+    // A dice cup, mouth down: a tapered wall with a lip, open at the bottom. Its origin is
+    // the mouth, on the felt. Inner radius 1.6 at die-top height, so both dice fit whatever
+    // way they are turned.
+    cupGeo: new LatheGeometry(
+      [
+        [0, 1.92],
+        [1.47, 1.92],
+        [1.74, 0.02],
+        [1.76, 0],
+        [1.9, 0],
+        [1.93, 0.05],
+        [1.9, 0.15],
+        [1.84, 0.17],
+        [1.57, 2],
+        [0, 2],
+      ].map(([r, y]) => new Vector2(r, y)),
+      40,
+    ),
     cupMat: new MeshMatcapMaterial({
       matcap: mc,
       color: "#ff6b5e",
       transparent: true,
+      side: DoubleSide,
     }),
-    woodMat: new MeshMatcapMaterial({ matcap: mc, color: "#c07a3a" }),
+    woodMat: new MeshMatcapMaterial({
+      matcap: mc,
+      color: "#c07a3a",
+      side: DoubleSide,
+    }),
     runeGeo: new RingGeometry(0.05, 1, 64),
     runeMat: new MeshBasicMaterial({
       map: runeRing(),
@@ -117,14 +139,17 @@ function makeAssets() {
     }),
     // Turned once to face the fixed camera.
     sparkGeo: new PlaneGeometry(0.11, 0.11).rotateX(-0.87),
-    bowlGeo: new SphereGeometry(
-      0.62,
-      18,
-      10,
-      0,
-      Math.PI * 2,
-      Math.PI / 2,
-      Math.PI / 2,
+    // An open, shallow bowl (unit radius, 0.42 deep), stretched to hold both dice.
+    bowlGeo: new LatheGeometry(
+      [
+        [0, 0],
+        [0.4, 0.02],
+        [0.7, 0.08],
+        [0.88, 0.18],
+        [0.97, 0.3],
+        [1, 0.42],
+      ].map(([r, y]) => new Vector2(r, y)),
+      28,
     ),
     sparkMat: new MeshBasicMaterial({
       color: "#ffffff",
@@ -144,7 +169,7 @@ interface DriverArgs {
     sparks: RefObject<InstancedMesh | null>;
     cup: RefObject<Mesh | null>;
     spoon: RefObject<Group | null>;
-    rune: RefObject<Mesh | null>;
+    rune: RefObject<Group | null>;
   };
   controller: ThrowController;
   /** Renders one frame now. Called at most once per animation frame. */
@@ -207,10 +232,9 @@ function runDriver({
         tmp.position.set(sn.position[0], 0.012, sn.position[2]);
         tmp.scale.setScalar(1.3 * sn.scale);
       } else {
-        const h = Math.max(0, pos[1] - 0.5);
-        const fade = op < 0.02 || h > 6 ? 0 : 1 / (1 + h * 0.5);
-        tmp.position.set(pos[0], 0.012, pos[2]);
-        tmp.scale.setScalar(fade * 1.5 * sc);
+        const b = blobShadow(pos, op, sc);
+        tmp.position.set(b.x, 0.012, b.z);
+        tmp.scale.setScalar(b.size);
       }
       tmp.quaternion.identity();
       tmp.updateMatrix();
@@ -264,8 +288,8 @@ function runDriver({
         : [0, 0, 0];
     const bob = Math.sin(now / 160) * 0.05;
     h.at = [
-      clampHeld([c[0] - 0.55, HOLD_Y + bob, c[2] + 0.05]),
-      clampHeld([c[0] + 0.55, HOLD_Y + 0.1 - bob, c[2] - 0.05]),
+      clampHeld([c[0] - 0.78, HOLD_Y + bob, c[2] + 0.05]),
+      clampHeld([c[0] + 0.78, HOLD_Y + 0.1 - bob, c[2] - 0.05]),
     ];
     const held: Throw = {
       seed: 1,
@@ -403,7 +427,7 @@ function Stage({
   const sparks = useRef<InstancedMesh>(null);
   const cup = useRef<Mesh>(null);
   const spoon = useRef<Group>(null);
-  const rune = useRef<Mesh>(null);
+  const rune = useRef<Group>(null);
 
   const assets = useMemo(() => makeAssets(), []);
 
@@ -478,24 +502,29 @@ function Stage({
         visible={false}
         renderOrder={4}
       />
+      {/* A catapult spoon: hinged on the felt, its bowl towards the player. */}
       <group ref={spoon} visible={false}>
-        <mesh position={[0, 0.07, 0.15]} material={assets.woodMat}>
-          <boxGeometry args={[0.34, 0.14, 1.3]} />
+        <mesh position={[0, -0.02, 0]} material={assets.woodMat}>
+          <boxGeometry args={[0.6, 0.16, 0.3]} />
+        </mesh>
+        <mesh position={[0, 0.02, 0.4]} material={assets.woodMat}>
+          <boxGeometry args={[0.26, 0.08, 0.6]} />
         </mesh>
         <mesh
-          position={[0, 0.2, 0.62]}
-          scale={[1, 0.42, 1]}
+          position={[0, -0.06, 1.55]}
+          scale={[1.6, 1, 1]}
           geometry={assets.bowlGeo}
           material={assets.woodMat}
         />
       </group>
-      <mesh
-        ref={rune}
-        geometry={assets.runeGeo}
-        material={assets.runeMat}
-        rotation-x={-Math.PI / 2}
-        visible={false}
-      />
+      {/* The rune ring lies on the felt; its animated turn is about the vertical. */}
+      <group ref={rune} visible={false}>
+        <mesh
+          geometry={assets.runeGeo}
+          material={assets.runeMat}
+          rotation-x={-Math.PI / 2}
+        />
+      </group>
       {onStats ? <Stats onStats={onStats} /> : null}
     </>
   );

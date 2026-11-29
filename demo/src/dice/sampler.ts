@@ -1,5 +1,7 @@
+import { restHeight } from "./cube.ts";
 import {
   REST_YAW,
+  TRAY_RADIUS,
   type Burst,
   type Cue,
   type DiceEffect,
@@ -53,8 +55,8 @@ export interface Grab {
 /** Where held dice float when the throw starts without a pointer (a key press). */
 export const DEFAULT_GRAB: Grab = {
   at: [
-    [-0.55, 2.2, 0.4],
-    [0.55, 2.3, 0.3],
+    [-0.78, 2.2, 0.4],
+    [0.78, 2.3, 0.3],
   ],
   vel: [
     [0, 0, 0],
@@ -335,6 +337,13 @@ export function sample(effect: DiceEffect, th: Throw, t: number): Frame {
     mul(nodes.die0.rotation, steer(effect, th, s, 0)),
     mul(nodes.die1.rotation, steer(effect, th, s, 1)),
   ];
+  // Contact: over the felt, the die's lowest point never goes below it, whatever its tilt.
+  for (const i of [0, 1] as const) {
+    const n = nodes[i ? "die1" : "die0"];
+    const floor = restHeight(dice[i], n.scale);
+    const [x, y, z] = n.position;
+    if (y < floor && Math.hypot(x, z) < TRAY_RADIUS) n.position = [x, floor, z];
+  }
   return { schedule: s, nodes, dice };
 }
 

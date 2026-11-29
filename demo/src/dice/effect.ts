@@ -94,9 +94,16 @@ export interface DiceEffect {
   fizzle: Phase;
 }
 
-/** Where each die rests. Landings end here, turned only about the vertical. */
+/**
+ * Where each die rests. Landings end here, turned only about the vertical. 1.56 apart, more
+ * than two corner reaches (2 × 0.763), so the dice cannot touch whatever way they are turned.
+ */
 export const REST: [Vec3, Vec3] = [
-  [-0.62, 0.5, 0.15],
-  [0.62, 0.5, -0.1],
+  [-0.78, 0.5, 0.1],
+  [0.78, 0.5, -0.06],
 ];
+/** Dice kept this far apart (centre to centre) never touch, whatever way they are turned. */
+export const APART = 1.56;
+/** Radius of the felt inside the tray's rim. */
+export const TRAY_RADIUS = 3.6;
 export const REST_YAW: [number, number] = [18, -24];

@@ -3,8 +3,8 @@ import type { Vec3 } from "../math.ts";
 import { bob, diceBase, DIE, fizzleFrom, tumbleToRest } from "./common.ts";
 
 const HOVER: [Vec3, Vec3] = [
-  [-0.5, 2.2, 0.1],
-  [0.5, 2.35, -0.1],
+  [-0.78, 2.2, 0.1],
+  [0.78, 2.35, -0.06],
 ];
 const AXES: [Vec3, Vec3] = [
   [1, 0.3, 0.2],

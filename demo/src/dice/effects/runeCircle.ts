@@ -3,8 +3,8 @@ import type { Vec3 } from "../math.ts";
 import { bob, diceBase, DIE, fizzleFrom, tumbleToRest } from "./common.ts";
 
 const FLOAT: [Vec3, Vec3] = [
-  [-0.55, 1.9, 0.1],
-  [0.55, 2.05, -0.1],
+  [-0.78, 1.9, 0.1],
+  [0.78, 2.05, -0.06],
 ];
 const AXES: [Vec3, Vec3] = [
   [0.3, 1, 0.5],
@@ -96,5 +96,20 @@ export const runeCircle: DiceEffect = {
       },
     ],
   },
-  fizzle: fizzleFrom(FLOAT),
+  fizzle: (() => {
+    const f = fizzleFrom(FLOAT);
+    // The ring fades with the dice instead of vanishing.
+    f.tracks.push({
+      node: "rune",
+      scale: [
+        { t: 0, v: 1.6 },
+        { t: 1, v: 1.2, ease: "in" },
+      ],
+      opacity: [
+        { t: 0, v: 1 },
+        { t: 1, v: 0, ease: "in" },
+      ],
+    });
+    return f;
+  })(),
 };

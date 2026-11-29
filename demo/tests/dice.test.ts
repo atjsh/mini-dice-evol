@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { EffectId } from "../src/dice/effect.ts";
+import { overlap, reach, restHeight } from "../src/dice/cube.ts";
+import { TRAY_RADIUS, type EffectId } from "../src/dice/effect.ts";
 import { EFFECT_IDS, EFFECTS, pickRandom } from "../src/dice/effects/index.ts";
 import {
   FACES,
@@ -9,7 +10,7 @@ import {
   topFace,
   type Face,
 } from "../src/dice/faces.ts";
-import { angleBetween, rotate } from "../src/dice/math.ts";
+import { angleBetween, rotate, type Vec3 } from "../src/dice/math.ts";
 import {
   ballistic,
   BOARD_RADIUS,
@@ -17,9 +18,13 @@ import {
   MIN_DWELL,
   sample,
   schedule,
+  type Frame,
   type Grab,
+  type NodePose,
   type Throw,
 } from "../src/dice/sampler.ts";
+import { blobShadow } from "../src/dice/stage/shadow.ts";
+import { cupInner, onScreen } from "./scene.ts";
 
 const LATENCIES = [0, 60, 1500, 4000, 8000];
 
@@ -119,6 +124,7 @@ describe("seamless joins", () => {
           const pa = a.nodes[node];
           const pb = b.nodes[node];
           if (pa.opacity < 0.05 || pb.opacity < 0.05) continue;
+          if (!onScreen(pa.position) && !onScreen(pb.position)) continue;
           const move = Math.hypot(
             pa.position[0] - pb.position[0],
             pa.position[1] - pb.position[1],
@@ -139,8 +145,6 @@ describe("seamless joins", () => {
 
   it("the drawn die never jumps while it can be seen", () => {
     // Steering changes S only while the die is hidden, off-screen or spinning fast (spin-swap blends).
-    const onScreen = (p: number[]) =>
-      Math.abs(p[0]!) < 4.5 && p[1]! < 7 && p[2]! < 5.2 && p[2]! > -4;
     for (const id of EFFECT_IDS) {
       const effect = EFFECTS[id];
       const th = landed(id, [3, 5], 60);
@@ -151,7 +155,8 @@ describe("seamless joins", () => {
         const seen =
           a.nodes[node].opacity > 0.05 &&
           b.nodes[node].opacity > 0.05 &&
-          onScreen(b.nodes[node].position);
+          (onScreen(a.nodes[node].position) ||
+            onScreen(b.nodes[node].position));
         if (seen)
           assert.ok(
             angleBetween(a.dice[i]!, b.dice[i]!) < 3,
@@ -168,6 +173,177 @@ describe("seamless joins", () => {
           if (spin.node === "die0" || spin.node === "die1")
             assert.equal(spin.turns % 1, 0, `${id} ${spin.node}`);
   });
+});
+
+interface FrameCase {
+  id: EffectId;
+  th: Throw;
+  t: number;
+  f: Frame;
+  prev: Frame | null;
+  label: string;
+}
+
+/** Every effect, every way a throw can go, sampled each `step` ms to the end. */
+function* everyFrame(step = 2): Generator<FrameCase> {
+  const cases = [
+    { resultAt: 60, failedAt: null },
+    { resultAt: 1600, failedAt: null },
+    { resultAt: 4200, failedAt: null },
+    { resultAt: null, failedAt: 900 },
+  ];
+  for (const id of EFFECT_IDS)
+    for (const c of cases)
+      for (const seed of [3, 11]) {
+        const th: Throw = {
+          seed,
+          energy: seed === 3 ? 1.3 : 0.7,
+          resultAt: c.resultAt,
+          faces: c.resultAt === null ? null : [6, 1],
+          failedAt: c.failedAt,
+          from: [5, 3],
+        };
+        const effect = EFFECTS[id];
+        const end = schedule(effect, th, 0).landingEndsAt! + 40;
+        let prev: Frame | null = null;
+        for (let t = 0; t <= end; t += step) {
+          const f = sample(effect, th, t);
+          yield {
+            id,
+            th,
+            t,
+            f,
+            prev,
+            label: `${id} seed ${seed} reply ${c.resultAt ?? "fail"} at ${t} ms`,
+          };
+          prev = f;
+        }
+      }
+}
+
+const DIE_NODES = ["die0", "die1"] as const;
+
+describe("physical", () => {
+  it("no die sinks into the felt", () => {
+    for (const { f, label } of everyFrame())
+      for (const [i, node] of DIE_NODES.entries()) {
+        const n = f.nodes[node];
+        if (n.opacity < 0.05) continue;
+        if (Math.hypot(n.position[0], n.position[2]) > TRAY_RADIUS) continue;
+        const low = n.position[1] - restHeight(f.dice[i]!, n.scale);
+        assert.ok(
+          low > -1e-6,
+          `${label}: ${node} ${(-low).toFixed(3)} into the felt`,
+        );
+      }
+  });
+
+  it("the dice never pass through each other", () => {
+    for (const { f, label } of everyFrame()) {
+      const [a, b] = [f.nodes.die0, f.nodes.die1];
+      if (a.opacity < 0.05 || b.opacity < 0.05) continue;
+      const o = overlap(
+        a.position,
+        f.dice[0],
+        b.position,
+        f.dice[1],
+        a.scale,
+        b.scale,
+      );
+      assert.ok(o < 0.01, `${label}: dice overlap ${o.toFixed(3)}`);
+    }
+  });
+
+  it("dice under a lowered cup stay inside it", () => {
+    for (const { id, f, label } of everyFrame()) {
+      if (!EFFECTS[id].props.includes("cup")) continue;
+      const cup = f.nodes.cup.position;
+      for (const [i, node] of DIE_NODES.entries()) {
+        const n = f.nodes[node];
+        if (n.opacity < 0.05) continue;
+        const top = n.position[1] + restHeight(f.dice[i]!, n.scale) - cup[1];
+        if (top < 0 || cup[1] > 1.2) continue; // below the mouth, or the cup is up
+        let worst = -Infinity;
+        for (let k = 0; k < 24; k++) {
+          const a = (k / 24) * Math.PI * 2;
+          const d: Vec3 = [Math.cos(a), 0, Math.sin(a)];
+          const out =
+            (n.position[0] - cup[0]) * d[0] +
+            (n.position[2] - cup[2]) * d[2] +
+            reach(f.dice[i]!, d, n.scale);
+          worst = Math.max(worst, out);
+        }
+        // Checked at the die's top, where the tapered cup is narrowest.
+        assert.ok(
+          worst <= cupInner(top),
+          `${label}: ${node} pokes ${(worst - cupInner(top)).toFixed(2)} through the cup`,
+        );
+      }
+    }
+  });
+
+  it("props never jump", () => {
+    for (const { id, f, prev, label } of everyFrame(1)) {
+      if (!prev) continue;
+      for (const p of EFFECTS[id].props) {
+        const a: NodePose = prev.nodes[p];
+        const b: NodePose = f.nodes[p];
+        const move = Math.hypot(
+          a.position[0] - b.position[0],
+          a.position[1] - b.position[1],
+          a.position[2] - b.position[2],
+        );
+        assert.ok(move < 0.2, `${label}: ${p} jumps ${move.toFixed(2)}`);
+        assert.ok(
+          Math.abs(a.scale - b.scale) < 0.1,
+          `${label}: ${p} scale pops`,
+        );
+        assert.ok(
+          Math.abs(a.opacity - b.opacity) < 0.2,
+          `${label}: ${p} opacity pops`,
+        );
+      }
+    }
+  });
+
+  it("shadows never pop", () => {
+    for (const { id, f, prev, label } of everyFrame(1)) {
+      if (!prev) continue;
+      const cup = f.nodes.cup;
+      const covered = (x: number, z: number) =>
+        EFFECTS[id].props.includes("cup") &&
+        cup.position[1] < 0.5 &&
+        Math.hypot(x - cup.position[0], z - cup.position[2]) < 1.7;
+      for (const node of DIE_NODES) {
+        const a = blobShadow(
+          prev.nodes[node].position,
+          prev.nodes[node].opacity,
+          prev.nodes[node].scale,
+        );
+        const b = blobShadow(
+          f.nodes[node].position,
+          f.nodes[node].opacity,
+          f.nodes[node].scale,
+        );
+        if (covered(a.x, a.z) && covered(b.x, b.z)) continue;
+        assert.ok(
+          Math.abs(a.size - b.size) < 0.1,
+          `${label}: ${node} shadow size pops ${a.size.toFixed(2)}→${b.size.toFixed(2)}`,
+        );
+        if (Math.max(a.size, b.size) > 0.05)
+          assert.ok(
+            Math.hypot(a.x - b.x, a.z - b.z) < 0.2,
+            `${label}: ${node} shadow jumps`,
+          );
+      }
+    }
+  });
+
+  it(
+    "in flight, velocity changes only by gravity and spin stays constant",
+    { todo: "Stage 3: flights and contacts" },
+    () => {},
+  );
 });
 
 describe("starting from the resting dice", () => {
