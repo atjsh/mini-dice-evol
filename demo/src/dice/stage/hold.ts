@@ -17,6 +17,10 @@ export interface HoldState {
   rot: [Quat, Quat] | null;
   /** When the spring was last stepped (ms); 0 to start from where the dice lie. */
   last: number;
+  /** Timestamp when the hold began (ms), used for the emerge-from-button scale pop. */
+  startedAt: number;
+  /** Optional world-space spawn positions (projected from the Roll button). */
+  emergeFrom: [Vec3, Vec3] | null;
 }
 
 export function createHold(): HoldState {
@@ -30,8 +34,12 @@ export function createHold(): HoldState {
     ],
     rot: null,
     last: 0,
+    startedAt: 0,
+    emergeFrom: null,
   };
 }
 
-/** Height of the plane the held dice float on. */
+/** Height of the plane the held dice float on (tray mode). */
 export const HOLD_Y = 2.2;
+/** Height of the plane the held dice float on (overhead chat-overlay mode). */
+export const OVERLAY_HOLD_Y = 2.8;

@@ -254,27 +254,40 @@ function handSpin(v: Vec3, r: () => number): Vec3 {
 const replyOf = (th: Throw) =>
   th.faces && th.resultAt !== null ? th.resultAt : null;
 
-/** Quick Drop: both dice tossed off the felt, aimed just behind the middle. */
+/** Quick Drop: both dice tossed off the felt (or launched from the Roll button across the chat bubbles). */
 function plannedToss(th: Throw, full: boolean): Placed {
   const rest = restPoses(th);
   const r = rng(th.seed * 7 + 3);
   const k = Math.sqrt(th.energy);
+  const b = th.bounds;
+  const isRect = b?.kind === "rect";
   const flicks = rest.map((pose, i) => {
-    const vy = (8.5 + 2 * r()) * k;
-    // The time to fall from the release height (flick lift ≈ 0.9) back to the felt, and the
+    const vy = (isRect ? 10.5 + 2.5 * r() : 8.5 + 2 * r()) * k;
+    let target: Vec3;
+    if (isRect) {
+      const cx = (b.minX + b.maxX) / 2;
+      const cz = (b.minZ + b.maxZ) / 2;
+      const halfW = (b.maxX - b.minX) / 2;
+      const halfH = (b.maxZ - b.minZ) / 2;
+      target = [
+        cx +
+          sidesOf(rest)[i]! * Math.min(1.6, halfW * 0.34) * (0.7 + 0.5 * r()),
+        0,
+        cz - halfH * (0.05 + 0.25 * r()),
+      ];
+    } else {
+      target = [sidesOf(rest)[i]! * (0.85 + 0.3 * r()), 0, -0.2 - 0.6 * r()];
+    }
+    // The time to fall from the release height (flick lift ≈ 0.9) back to the floor, and the
     // horizontal speed that reaches the spot in that time.
-    const target: Vec3 = [
-      sidesOf(rest)[i]! * (0.85 + 0.3 * r()),
-      0,
-      -0.2 - 0.6 * r(),
-    ];
     const T = (vy + Math.sqrt(vy * vy + 2 * G * 0.9)) / G;
     let vx = (target[0] - pose.p[0]) / T;
     let vz = (target[2] - pose.p[2]) / T;
+    const maxH = isRect ? 6.5 : 3.5;
     const h = Math.hypot(vx, vz);
-    if (h > 3.5) {
-      vx *= 3.5 / h;
-      vz *= 3.5 / h;
+    if (h > maxH) {
+      vx *= maxH / h;
+      vz *= maxH / h;
     }
     const v: Vec3 = [vx, vy, vz];
     return flick(pose, { p: pose.p, q: pose.q, v, w: tumble(v, r) });
@@ -293,6 +306,7 @@ function plannedToss(th: Throw, full: boolean): Placed {
       launch: [flicks[0]!.launch, flicks[1]!.launch],
       launchAt: FLICK_MS,
       before: [[flicks[0]!.seg], [flicks[1]!.seg]],
+      bounds: th.bounds,
     }),
     propOffset: [0, 0, 0],
     validUntil: Infinity,
@@ -311,7 +325,21 @@ function plannedRelease(th: Throw, full: boolean): Placed {
     // To the hand's height above the middle, the pair kept along the line it lay on, so
     // the dice draw no closer than they may (1.56 apart) and never cross.
     const dir = across(rest);
-    const mid = within(scale(add(rest[0].p, rest[1].p), 0.5), 1.6);
+    const rawMid = scale(add(rest[0].p, rest[1].p), 0.5);
+    const mid: Vec3 =
+      th.bounds?.kind === "rect"
+        ? [
+            Math.max(
+              th.bounds.minX + 1.2,
+              Math.min(th.bounds.maxX - 1.2, rawMid[0]),
+            ),
+            rawMid[1],
+            Math.max(
+              th.bounds.minZ + 1.2,
+              Math.min(th.bounds.maxZ - 1.2, rawMid[2]),
+            ),
+          ]
+        : within(rawMid, 1.6);
     const spot = (i: number): Vec3 => [
       mid[0] + dir[0] * (i ? 0.78 : -0.78),
       DEFAULT_GRAB.at[i as 0 | 1][1],
@@ -355,6 +383,7 @@ function plannedRelease(th: Throw, full: boolean): Placed {
         launch,
         launchAt: LIFT_MS,
         before: [[lift[0]!], [lift[1]!]],
+        bounds: th.bounds,
       }),
       propOffset: [0, 0, 0],
       validUntil: Infinity,
@@ -374,7 +403,7 @@ function plannedRelease(th: Throw, full: boolean): Placed {
   const at = th.releasedAt ?? 0;
   const r = rng(th.seed * 13 + 5);
   const launch = held.map((h, i) => {
-    const v = clampVelocity(g.vel[i as 0 | 1]);
+    const v = clampVelocity(g.vel[i as 0 | 1], th.bounds);
     return { p: h.p, q: h.q, v, w: handSpin(v, r) };
   }) as [State, State];
   return {
@@ -386,6 +415,7 @@ function plannedRelease(th: Throw, full: boolean): Placed {
       launch,
       launchAt: at,
       before: [[still(held[0]!, 0, at)], [still(held[1]!, 0, at)]],
+      bounds: th.bounds,
     }),
     propOffset: [0, 0, 0],
     validUntil: Infinity,

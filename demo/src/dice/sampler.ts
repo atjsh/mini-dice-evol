@@ -11,6 +11,7 @@ import {
   type NodeName,
   type NodeTrack,
   type Phase,
+  type PlayBounds,
 } from "./effect.ts";
 import type { Face } from "./faces.ts";
 import {
@@ -58,6 +59,8 @@ export interface Throw {
   releasedAt?: number | null;
   /** Where and how each die lay before the throw (a physical throw ends anywhere). */
   rest?: [Pose, Pose];
+  /** Arena bounds; defaults to the circular tray when omitted. */
+  bounds?: PlayBounds;
 }
 
 export interface Grab {
@@ -82,15 +85,28 @@ export const DEFAULT_GRAB: Grab = {
 /** Held dice stay over the felt, inside this radius. */
 export const BOARD_RADIUS = 2.4;
 
-/** Clamps a release velocity to what a hand can give a die (the rim holds the rest). */
-export function clampVelocity(v: Vec3): Vec3 {
+/** Clamps a release velocity to what a hand can give a die (the walls hold the rest). */
+export function clampVelocity(v: Vec3, bounds?: PlayBounds): Vec3 {
+  const maxH = bounds?.kind === "rect" ? 14 : 9;
   const h = Math.hypot(v[0], v[2]);
-  const k = h > 9 ? 9 / h : 1;
+  const k = h > maxH ? maxH / h : 1;
   return [v[0] * k, Math.max(-4, Math.min(6, v[1])), v[2] * k];
 }
 
-/** Clamps a held position to the space above the board. */
-export function clampHeld(p: Vec3): Vec3 {
+/** Clamps a held position to the space above the board or chat viewport. */
+export function clampHeld(p: Vec3, bounds?: PlayBounds): Vec3 {
+  if (bounds?.kind === "rect") {
+    const pad = 0.85;
+    const minX = Math.min(bounds.minX + pad, (bounds.minX + bounds.maxX) / 2);
+    const maxX = Math.max(bounds.maxX - pad, (bounds.minX + bounds.maxX) / 2);
+    const minZ = Math.min(bounds.minZ + pad, (bounds.minZ + bounds.maxZ) / 2);
+    const maxZ = Math.max(bounds.maxZ - pad, (bounds.minZ + bounds.maxZ) / 2);
+    return [
+      Math.max(minX, Math.min(maxX, p[0])),
+      Math.max(1.4, Math.min(3.6, p[1])),
+      Math.max(minZ, Math.min(maxZ, p[2])),
+    ];
+  }
   const h = Math.hypot(p[0], p[2]);
   const k = h > BOARD_RADIUS ? BOARD_RADIUS / h : 1;
   return [p[0] * k, Math.max(1.2, Math.min(3, p[1])), p[2] * k];

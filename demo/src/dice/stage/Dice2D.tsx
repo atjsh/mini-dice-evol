@@ -157,7 +157,7 @@ export default function Dice2D({
     <div className="grid h-full place-items-center">
       <div ref={box} className="flex gap-5">
         {reduced && throwing && !faces ? (
-          <span className="text-4xl font-bold tracking-widest text-v1-dim">
+          <span className="text-v1-dim text-4xl font-bold tracking-widest">
             …
           </span>
         ) : (

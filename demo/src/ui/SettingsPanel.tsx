@@ -1,133 +1,153 @@
-import { EFFECT_IDS, type EffectChoice } from "../dice/effects/index.ts";
+import { useState } from "react";
+
 import { FACES, type Face } from "../dice/faces.ts";
 import { useEffectiveTier } from "../dice/stage/useEffectiveTier.ts";
 import type { Tier } from "../dice/tier.ts";
 import { useI18n, type Lang } from "../i18n/I18n.tsx";
-import { currencyForRegion } from "../i18n/money.ts";
+import { currencyForRegion, formatMoney } from "../i18n/money.ts";
+import { updateSettings, useSettings, type ThrowInput } from "../settings.ts";
+import { Button } from "../ui-kit/components/button.tsx";
+import { Field, FieldLabel } from "../ui-kit/components/field.tsx";
+import { Input } from "../ui-kit/components/input.tsx";
 import {
-  updateSettings,
-  usePrefersReducedMotion,
-  useSettings,
-} from "../settings.ts";
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui-kit/components/select.tsx";
+import { Separator } from "../ui-kit/components/separator.tsx";
+import { Switch } from "../ui-kit/components/switch.tsx";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "../ui-kit/components/tabs.tsx";
+import { useTheme } from "../ui-kit/hooks/use-theme.ts";
+import { isTheme } from "../ui-kit/lib/theme.ts";
 
 const LATENCIES: (number | "fail")[] = [0, 60, 1500, 4000, 8000, "fail"];
+const THROW_INPUTS: ThrowInput[] = [
+  "adaptive",
+  "button",
+  "grabDrop",
+  "quickDrop",
+];
 
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="space-y-2">
-      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-function Select<T extends string | number>({
+function SelectField({
+  label,
   value,
   options,
   onChange,
-  label,
 }: {
-  value: T;
-  options: { value: T; label: string }[];
-  onChange: (v: T) => void;
   label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (value: string) => void;
 }) {
+  const currentLabel = options.find((o) => o.value === value)?.label ?? value;
   return (
-    <select
-      aria-label={label}
-      value={String(value)}
-      onChange={(e) =>
-        onChange(options.find((o) => String(o.value) === e.target.value)!.value)
-      }
-      className="h-8 w-full rounded-2xl border border-transparent bg-input/50 px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
-    >
-      {options.map((o) => (
-        <option key={String(o.value)} value={String(o.value)}>
-          {o.label}
-        </option>
-      ))}
-    </select>
+    <Field>
+      <FieldLabel className="text-xs text-muted-foreground">{label}</FieldLabel>
+      <Select
+        value={value}
+        onValueChange={(v) => {
+          if (v !== null) onChange(String(v));
+        }}
+      >
+        <SelectTrigger className="w-full">
+          <SelectValue>{currentLabel}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((o) => (
+            <SelectItem key={o.value} value={o.value}>
+              {o.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
   );
 }
 
-/** MD-0009's settings screen. Everything here is kept per device. */
-export function SettingsPanel({ dev = true }: { dev?: boolean }) {
+function SwitchRow({
+  label,
+  checked,
+  onCheckedChange,
+}: {
+  label: string;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-1">
+      <span className="text-sm font-medium text-foreground">{label}</span>
+      <Switch checked={checked} onCheckedChange={onCheckedChange} />
+    </div>
+  );
+}
+
+export function SettingsPanel() {
   const {
     t,
     lang,
     override,
     setOverride,
-    currency,
     currencyChoice,
     setCurrency,
     locale,
     rates,
+    setRates,
   } = useI18n();
+  const { theme, setTheme } = useTheme();
   const s = useSettings();
-  const prefers = usePrefersReducedMotion();
   const detected = useEffectiveTier();
-  const choices: EffectChoice[] = ["random", ...EFFECT_IDS];
+  const [draftRates, setDraftRates] = useState(rates.perUsd);
 
   return (
-    <div className="space-y-5">
-      <Section title={t("effect.label")}>
-        <ul className="grid gap-2">
-          {choices.map((id) => {
-            const on = s.effect === id;
-            return (
-              <li key={id}>
-                <button
-                  type="button"
-                  onClick={() => updateSettings({ effect: id })}
-                  aria-pressed={on}
-                  className={`w-full rounded-2xl border px-3 py-2 text-left transition-colors ${on ? "border-ring bg-muted" : "border-border hover:bg-muted/60"}`}
-                >
-                  <span className="text-sm font-medium">
-                    {id === "random" ? t("effect.random") : t(`effect.${id}`)}
-                  </span>
+    <Tabs defaultValue="general" className="w-full">
+      <TabsList className="w-full">
+        <TabsTrigger value="general">{t("settings.tabGeneral")}</TabsTrigger>
+        <TabsTrigger value="dice">{t("settings.tabDice")}</TabsTrigger>
+        <TabsTrigger value="dev">{t("settings.tabDev")}</TabsTrigger>
+      </TabsList>
 
-                  {id !== "random" ? (
-                    <span className="block text-xs text-muted-foreground">
-                      {t(`effect.${id}.about`)}
-                    </span>
-                  ) : null}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </Section>
-
-      <Section title={t("settings.language")}>
-        <p className="text-sm">
-          {t("settings.languageFollows", { lang: t(`lang.${lang}`) })}
-        </p>
-        <Select<"" | Lang>
-          label={t("settings.languageOverride")}
-          value={override ?? ""}
-          onChange={(v) => setOverride(v === "" ? null : v)}
+      <TabsContent value="general" className="mt-4 flex flex-col gap-4">
+        <SelectField
+          label={t("settings.theme")}
+          value={theme}
+          onChange={(v) => {
+            if (isTheme(v)) setTheme(v);
+          }}
           options={[
-            { value: "", label: t("settings.languageOverride") + " —" },
+            { value: "system", label: t("settings.themeSystem") },
+            { value: "light", label: t("settings.themeLight") },
+            { value: "dark", label: t("settings.themeDark") },
+          ]}
+        />
+
+        <SelectField
+          label={t("settings.language")}
+          value={override ?? "auto"}
+          onChange={(v) => setOverride(v === "auto" ? null : (v as Lang))}
+          options={[
+            {
+              value: "auto",
+              label: t("settings.languageAuto", { lang: t(`lang.${lang}`) }),
+            },
             { value: "en", label: t("lang.en") },
             { value: "ko", label: t("lang.ko") },
           ]}
         />
-      </Section>
 
-      <Section title={t("settings.currency")}>
-        <Select<string>
+        <SelectField
           label={t("settings.currency")}
-          value={currencyChoice ?? ""}
-          onChange={(v) => setCurrency(v === "" ? null : v)}
+          value={currencyChoice ?? "auto"}
+          onChange={(v) => setCurrency(v === "auto" ? null : v)}
           options={[
             {
-              value: "",
+              value: "auto",
               label: t("settings.currencyAuto", {
                 currency: currencyForRegion(locale),
               }),
@@ -135,95 +155,177 @@ export function SettingsPanel({ dev = true }: { dev?: boolean }) {
             ...Object.keys(rates.perUsd).map((c) => ({ value: c, label: c })),
           ]}
         />
-        <p className="text-xs text-muted-foreground">{currency}</p>
-      </Section>
 
-      <Section title={t("settings.reducedMotion")}>
-        <Select<string>
+        <SelectField
           label={t("settings.reducedMotion")}
           value={
             s.reducedMotion === null ? "auto" : s.reducedMotion ? "on" : "off"
           }
           onChange={(v) =>
-            updateSettings({ reducedMotion: v === "auto" ? null : v === "on" })
+            updateSettings({
+              reducedMotion: v === "auto" ? null : v === "on",
+            })
           }
           options={[
-            { value: "auto", label: `auto (${prefers ? "on" : "off"})` },
-            { value: "on", label: "on" },
-            { value: "off", label: "off" },
+            { value: "auto", label: t("settings.auto") },
+            { value: "on", label: t("settings.on") },
+            { value: "off", label: t("settings.off") },
           ]}
         />
-      </Section>
+      </TabsContent>
 
-      {dev ? (
-        <Section title="Developer">
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={s.debug}
-              onChange={(e) => updateSettings({ debug: e.target.checked })}
-              className="size-4"
-            />
-            {t("settings.debug")}
-          </label>
-          <p className="text-xs text-muted-foreground">{t("settings.tier")}</p>
-          <Select<string>
-            label={t("settings.tier")}
-            value={s.tier === null ? "auto" : String(s.tier)}
-            onChange={(v) =>
-              updateSettings({
-                tier: v === "auto" ? null : (Number(v) as Tier),
-              })
-            }
-            options={[
-              {
-                value: "auto",
-                label: t("settings.tierAuto", {
-                  tier: `T${detected.tier} · ${detected.reason}`,
-                }),
-              },
-              { value: "0", label: "T0 · 2D" },
-              { value: "1", label: "T1 · low" },
-              { value: "2", label: "T2 · mid" },
-              { value: "3", label: "T3 · high" },
-            ]}
-          />
-          <p className="text-xs text-muted-foreground">
-            {t("settings.latency")}
+      <TabsContent value="dice" className="mt-4 flex flex-col gap-4">
+        <SelectField
+          label={t("settings.throwInput")}
+          value={s.throwInput}
+          onChange={(v) => updateSettings({ throwInput: v as ThrowInput })}
+          options={THROW_INPUTS.map((id) => ({
+            value: id,
+            label: t(`settings.input.${id}`),
+          }))}
+        />
+
+        <SwitchRow
+          label={t("settings.haptics")}
+          checked={s.haptics}
+          onCheckedChange={(checked) => updateSettings({ haptics: checked })}
+        />
+
+        <SelectField
+          label={t("settings.tier")}
+          value={s.tier === null ? "auto" : String(s.tier)}
+          onChange={(v) =>
+            updateSettings({
+              tier: v === "auto" ? null : (Number(v) as Tier),
+            })
+          }
+          options={[
+            {
+              value: "auto",
+              label: t("settings.tierAuto", { tier: detected.tier }),
+            },
+            { value: "0", label: "T0 · 2D" },
+            { value: "1", label: "T1 · Low" },
+            { value: "2", label: "T2 · Mid" },
+            { value: "3", label: "T3 · High" },
+          ]}
+        />
+      </TabsContent>
+
+      <TabsContent value="dev" className="mt-4 flex flex-col gap-4">
+        <SwitchRow
+          label={t("settings.debug")}
+          checked={s.debug}
+          onCheckedChange={(checked) => updateSettings({ debug: checked })}
+        />
+
+        <SelectField
+          label={t("settings.latency")}
+          value={String(s.latency)}
+          onChange={(v) =>
+            updateSettings({ latency: v === "fail" ? "fail" : Number(v) })
+          }
+          options={LATENCIES.map((l) => ({
+            value: String(l),
+            label: l === "fail" ? t("settings.fail") : `${l} ms`,
+          }))}
+        />
+
+        <Field>
+          <FieldLabel className="text-xs text-muted-foreground">
+            {t("settings.faces")}
+          </FieldLabel>
+          <div className="grid grid-cols-2 gap-2">
+            {[0, 1].map((i) => {
+              const val = s.faces ? String(s.faces[i]) : "random";
+              return (
+                <Select
+                  key={i}
+                  value={val}
+                  onValueChange={(v) => {
+                    if (v === null) return;
+                    if (v === "random") {
+                      updateSettings({ faces: null });
+                      return;
+                    }
+                    const next: [Face, Face] = s.faces ? [...s.faces] : [1, 1];
+                    next[i] = Number(v) as Face;
+                    updateSettings({ faces: next });
+                  }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue>
+                      {val === "random" ? t("settings.facesRandom") : val}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="random">
+                      {t("settings.facesRandom")}
+                    </SelectItem>
+                    {FACES.map((f) => (
+                      <SelectItem key={f} value={String(f)}>
+                        {String(f)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              );
+            })}
+          </div>
+        </Field>
+
+        <Separator />
+
+        <div className="flex flex-col gap-2">
+          <p className="text-xs font-semibold text-muted-foreground">
+            {t("settings.rates", { version: rates.version })}
           </p>
-          <Select<string>
-            label={t("settings.latency")}
-            value={String(s.latency)}
-            onChange={(v) =>
-              updateSettings({ latency: v === "fail" ? "fail" : Number(v) })
-            }
-            options={LATENCIES.map((l) => ({
-              value: String(l),
-              label: l === "fail" ? t("settings.fail") : `${l} ms`,
-            }))}
-          />
-          <p className="text-xs text-muted-foreground">{t("settings.faces")}</p>
-          <div className="flex gap-2">
-            {[0, 1].map((i) => (
-              <Select<string>
-                key={i}
-                label={`${t("settings.faces")} ${i + 1}`}
-                value={s.faces ? String(s.faces[i]) : ""}
-                onChange={(v) => {
-                  if (v === "") return updateSettings({ faces: null });
-                  const next: [Face, Face] = s.faces ? [...s.faces] : [1, 1];
-                  next[i] = Number(v) as Face;
-                  updateSettings({ faces: next });
-                }}
-                options={[
-                  { value: "", label: t("settings.facesRandom") },
-                  ...FACES.map((f) => ({ value: String(f), label: String(f) })),
-                ]}
-              />
+          <div className="flex flex-col gap-1.5">
+            {Object.keys(draftRates).map((c) => (
+              <div
+                key={c}
+                className="grid grid-cols-[44px_1fr_84px] items-center gap-2 text-xs"
+              >
+                <span className="font-semibold">{c}</span>
+                <Input
+                  aria-label={c}
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={draftRates[c]}
+                  onChange={(e) =>
+                    setDraftRates({
+                      ...draftRates,
+                      [c]: Number(e.target.value),
+                    })
+                  }
+                  className="h-7 tabular-nums"
+                />
+                <span className="text-right text-muted-foreground tabular-nums">
+                  {formatMoney(10_000, locale, c, {
+                    ...rates,
+                    perUsd: draftRates,
+                  })}
+                </span>
+              </div>
             ))}
           </div>
-        </Section>
-      ) : null}
-    </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="mt-1 self-end"
+            onClick={() =>
+              setRates({
+                version: rates.version + 1,
+                publishedAt: new Date().toISOString(),
+                perUsd: draftRates,
+              })
+            }
+          >
+            {t("settings.publish", { version: rates.version + 1 })}
+          </Button>
+        </div>
+      </TabsContent>
+    </Tabs>
   );
 }

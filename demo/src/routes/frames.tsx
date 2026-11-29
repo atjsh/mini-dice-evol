@@ -6,7 +6,6 @@ import type { EffectId } from "../dice/effect.ts";
 import { EFFECT_IDS, EFFECTS } from "../dice/effects/index.ts";
 import type { Face } from "../dice/faces.ts";
 import { schedule, type Throw } from "../dice/sampler.ts";
-import { useI18n } from "../i18n/I18n.tsx";
 
 const Scene3D = lazy(() => import("../dice/stage/Scene3D.tsx"));
 
@@ -14,22 +13,22 @@ interface Search {
   effect: EffectId;
   ts: number[];
   faces: [Face, Face];
-  /** Reply delay in ms. */
   reply: number;
 }
 
 const noop = () => {};
 
-/** One frozen frame of a throw. Used for screenshots and golden-frame parity checks (MD-0010). */
+/** Unlisted golden-frame parity route (MD-0010). */
 function Frame({ effect, t, th }: { effect: EffectId; t: number; th: Throw }) {
   const controller = useMemo(() => new ThrowController(), []);
   useEffect(() => controller.show(effect, th), [controller, effect, th]);
   const s = schedule(EFFECTS[effect], th, t);
   return (
     <figure className="w-56 shrink-0">
-      <div className="h-48 overflow-hidden rounded-2xl bg-v1-bg">
+      <div className="h-48 overflow-hidden rounded-2xl bg-black">
         <Suspense>
           <Scene3D
+            mode="tray"
             controller={controller}
             tier={2}
             restFaces={th.faces ?? [1, 1]}
@@ -48,7 +47,6 @@ function Frame({ effect, t, th }: { effect: EffectId; t: number; th: Throw }) {
 
 function Frames() {
   const { effect, ts, faces, reply } = Route.useSearch();
-  const { t } = useI18n();
   const th = useMemo<Throw>(
     () => ({ seed: 11, energy: 1, resultAt: reply, faces, failedAt: null }),
     [faces, reply],
@@ -56,7 +54,7 @@ function Frames() {
   return (
     <div className="p-4" data-frames-ready>
       <h1 className="mb-3 text-lg font-semibold">
-        {t(`effect.${effect}`)} · {faces.join(" + ")} · reply {reply} ms
+        {effect} · {faces.join(" + ")} · reply {reply} ms
       </h1>
       <div className="flex flex-wrap gap-3">
         {ts.map((ms) => (
@@ -71,7 +69,7 @@ export const Route = createFileRoute("/frames")({
   validateSearch: (raw: Record<string, unknown>): Search => {
     const effect = EFFECT_IDS.includes(raw.effect as EffectId)
       ? (raw.effect as EffectId)
-      : "cupSlam";
+      : "quickDrop";
     const ts = String(raw.ts ?? "0,200,400,700,1100,1600")
       .split(",")
       .map(Number)

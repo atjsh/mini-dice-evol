@@ -42,7 +42,10 @@ export default defineConfig({
     chunkSizeWarningLimit: 1000,
     rolldownOptions: { output: { codeSplitting: { groups: vendorChunks } } },
   },
-  resolve: { dedupe: ["react", "react-dom"] },
+  resolve: {
+    dedupe: ["react", "react-dom"],
+    alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
+  },
   // The v1 stop art lives in ../reference and is imported from there.
   server: { fs: { allow: [repoRoot] } },
 });

@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { overlap, reach, restHeight } from "../src/dice/cube.ts";
-import { TRAY_RADIUS, type EffectId } from "../src/dice/effect.ts";
+import {
+  TRAY_RADIUS,
+  type EffectId,
+  type PlayBounds,
+} from "../src/dice/effect.ts";
 import { EFFECT_IDS, EFFECTS, pickRandom } from "../src/dice/effects/index.ts";
 import {
   FACES,
@@ -537,4 +541,113 @@ describe("Random", () => {
       history.push(id);
     }
   });
+});
+
+describe("viewport rect bounds", () => {
+  const RECTS: {
+    name: string;
+    bounds: Extract<PlayBounds, { kind: "rect" }>;
+  }[] = [
+    {
+      name: "portrait mobile",
+      bounds: { kind: "rect", minX: -2.4, maxX: 2.4, minZ: -4.2, maxZ: 3.4 },
+    },
+    {
+      name: "landscape desktop",
+      bounds: { kind: "rect", minX: -5.2, maxX: 5.2, minZ: -3.6, maxZ: 3.0 },
+    },
+  ];
+
+  for (const { name, bounds } of RECTS) {
+    it(`quickDrop (${name}): all 36 face pairs land flat inside rect walls`, () => {
+      const spawn: [{ p: Vec3; q: Quat }, { p: Vec3; q: Quat }] = [
+        { p: [-0.78, 0.5, bounds.maxZ - 0.7], q: orientationFor(5, 0) },
+        { p: [0.78, 0.5, bounds.maxZ - 0.75], q: orientationFor(3, 0) },
+      ];
+      for (const a of FACES)
+        for (const b of FACES) {
+          const th = throwOf("quickDrop", a * 11 + b, 60, [a, b], {
+            rest: spawn,
+            bounds,
+          });
+          const f = sample(EFFECTS.quickDrop, th, endOf("quickDrop", th));
+          const label = `rect ${name} quickDrop ${a}${b}`;
+          assert.equal(f.schedule.phase, "rest", label);
+          assert.deepEqual(top(f), [a, b], label);
+          for (const node of DIE) {
+            const p = f.nodes[node].position;
+            assert.ok(Math.abs(p[1] - 0.5) < 1e-6, `${label}: floats`);
+            assert.ok(
+              p[0] >= bounds.minX + 0.5 && p[0] <= bounds.maxX - 0.5,
+              `${label}: x=${p[0]} escaped rect`,
+            );
+            assert.ok(
+              p[2] >= bounds.minZ + 0.5 && p[2] <= bounds.maxZ - 0.5,
+              `${label}: z=${p[2]} escaped rect`,
+            );
+          }
+        }
+    });
+
+    it(`grabDrop (${name}): high-velocity corner flings bounce off rect walls without sinking or overlapping`, () => {
+      const grabs: Grab[] = [
+        {
+          at: [
+            [bounds.minX + 1.0, 2.8, bounds.maxZ - 1.0],
+            [bounds.minX + 2.5, 2.8, bounds.maxZ - 1.0],
+          ],
+          vel: [
+            [13, 1, -11],
+            [13, 1, -11],
+          ],
+        },
+        {
+          at: [
+            [bounds.maxX - 2.5, 2.8, bounds.minZ + 1.0],
+            [bounds.maxX - 1.0, 2.8, bounds.minZ + 1.0],
+          ],
+          vel: [
+            [-12, 0.5, 10],
+            [-12, 0.5, 10],
+          ],
+        },
+      ];
+      for (const g of grabs)
+        for (const reply of [60, 1500, 4200]) {
+          const th = throwOf("grabDrop", reply + 17, reply, [6, 2], {
+            grab: g,
+            releasedAt: 180,
+            bounds,
+          });
+          const end = endOf("grabDrop", th);
+          for (let t = 0; t <= end; t += 4) {
+            const f = sample(EFFECTS.grabDrop, th, t);
+            const [da, db] = [f.nodes.die0, f.nodes.die1];
+            for (const [i, d] of [da, db].entries()) {
+              if (d.opacity < 0.05) continue;
+              if (
+                d.position[0] >= bounds.minX &&
+                d.position[0] <= bounds.maxX &&
+                d.position[2] >= bounds.minZ &&
+                d.position[2] <= bounds.maxZ
+              ) {
+                assert.ok(
+                  d.position[1] - restHeight(f.dice[i]!) > -1e-3,
+                  `rect ${name} reply ${reply} at ${t}: die ${i} sinks`,
+                );
+              }
+            }
+            if (da.opacity > 0.05 && db.opacity > 0.05) {
+              assert.ok(
+                overlap(da.position, f.dice[0], db.position, f.dice[1]) < 0.01,
+                `rect ${name} reply ${reply} at ${t}: dice overlap`,
+              );
+            }
+          }
+          const final = sample(EFFECTS.grabDrop, th, end);
+          assert.equal(final.schedule.phase, "rest");
+          assert.deepEqual(top(final), [6, 2]);
+        }
+    });
+  }
 });

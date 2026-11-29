@@ -1,5 +1,5 @@
 import { requestRoll } from "../mock/server.ts";
-import type { EffectId } from "./effect.ts";
+import type { EffectId, PlayBounds } from "./effect.ts";
 import { EFFECTS, pickRandom, type EffectChoice } from "./effects/index.ts";
 import type { Face } from "./faces.ts";
 import type { Pose } from "./physics/plan.ts";
@@ -31,6 +31,8 @@ export interface ThrowOptions {
    * hand until `release`.
    */
   held?: boolean;
+  /** Arena bounds; defaults to circular tray when omitted. */
+  bounds?: PlayBounds;
 }
 
 type Listener = () => void;
@@ -105,6 +107,7 @@ export class ThrowController {
         rest: opts.rest,
         grab: opts.grab,
         releasedAt: opts.held ? null : undefined,
+        bounds: opts.bounds,
       },
     };
     this.emit();

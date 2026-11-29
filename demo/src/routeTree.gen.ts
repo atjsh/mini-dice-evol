@@ -10,20 +10,12 @@
 
 import { Route as rootRouteImport } from './routes/__root.tsx'
 import { Route as IndexRouteImport } from './routes/index.tsx'
-import { Route as DiceRouteImport } from './routes/dice.tsx'
 import { Route as FramesRouteImport } from './routes/frames.tsx'
 import { Route as GameRouteImport } from './routes/game.tsx'
-import { Route as I18nRouteImport } from './routes/i18n.tsx'
-import { Route as StatesRouteImport } from './routes/states.tsx'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DiceRoute = DiceRouteImport.update({
-  id: '/dice',
-  path: '/dice',
   getParentRoute: () => rootRouteImport,
 } as any)
 const FramesRoute = FramesRouteImport.update({
@@ -36,57 +28,35 @@ const GameRoute = GameRouteImport.update({
   path: '/game',
   getParentRoute: () => rootRouteImport,
 } as any)
-const I18nRoute = I18nRouteImport.update({
-  id: '/i18n',
-  path: '/i18n',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const StatesRoute = StatesRouteImport.update({
-  id: '/states',
-  path: '/states',
-  getParentRoute: () => rootRouteImport,
-} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/dice': typeof DiceRoute
   '/frames': typeof FramesRoute
   '/game': typeof GameRoute
-  '/i18n': typeof I18nRoute
-  '/states': typeof StatesRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/dice': typeof DiceRoute
   '/frames': typeof FramesRoute
   '/game': typeof GameRoute
-  '/i18n': typeof I18nRoute
-  '/states': typeof StatesRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/dice': typeof DiceRoute
   '/frames': typeof FramesRoute
   '/game': typeof GameRoute
-  '/i18n': typeof I18nRoute
-  '/states': typeof StatesRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/dice' | '/frames' | '/game' | '/i18n' | '/states'
+  fullPaths: '/' | '/frames' | '/game'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/dice' | '/frames' | '/game' | '/i18n' | '/states'
-  id: '__root__' | '/' | '/dice' | '/frames' | '/game' | '/i18n' | '/states'
+  to: '/' | '/frames' | '/game'
+  id: '__root__' | '/' | '/frames' | '/game'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  DiceRoute: typeof DiceRoute
   FramesRoute: typeof FramesRoute
   GameRoute: typeof GameRoute
-  I18nRoute: typeof I18nRoute
-  StatesRoute: typeof StatesRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -96,13 +66,6 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/dice': {
-      id: '/dice'
-      path: '/dice'
-      fullPath: '/dice'
-      preLoaderRoute: typeof DiceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/frames': {
@@ -119,30 +82,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof GameRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/i18n': {
-      id: '/i18n'
-      path: '/i18n'
-      fullPath: '/i18n'
-      preLoaderRoute: typeof I18nRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/states': {
-      id: '/states'
-      path: '/states'
-      fullPath: '/states'
-      preLoaderRoute: typeof StatesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  DiceRoute: DiceRoute,
   FramesRoute: FramesRoute,
   GameRoute: GameRoute,
-  I18nRoute: I18nRoute,
-  StatesRoute: StatesRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

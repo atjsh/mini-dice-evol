@@ -1,22 +1,39 @@
-/* mini-dice's shadcn preset (base-rhea, neutral), copied unchanged from packages/ui-ts-react. */
+@import url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css");
+/* mini-dice's shadcn preset (base-rhea, neutral), synced with packages/ui-ts-react. */
 @import "./ui-kit/styles.css";
 
-/*
- * V1's game surface on top (MD-0009): black feed, zinc cards, the blue roll button.
- * Values from reference/v1-screens and v1's Tailwind classes.
- */
 @theme {
-  --color-v1-bg: #000000;
-  --color-v1-panel: #18181b;
-  --color-v1-card: #3f3f46;
-  --color-v1-mine: #1e293b;
-  --color-v1-text: #ffffff;
-  --color-v1-dim: #a1a1aa;
-  --color-v1-blue: #1a5cff;
-  --color-v1-lock: #64748b;
-  --color-v1-gain: #4ade80;
-  --color-v1-loss: #f87171;
-  --color-v1-pending: #fbbf24;
+  --font-sans:
+    "Pretendard", -apple-system, BlinkMacSystemFont, system-ui, Roboto,
+    "Helvetica Neue", "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR",
+    sans-serif;
+  --color-minidice-red: #ea4f43;
+  --color-minidice-blue: #2563eb;
+  --color-minidice-gain: var(--minidice-gain);
+  --color-minidice-loss: var(--minidice-loss);
+  --color-minidice-pending: var(--minidice-pending);
+}
+
+:root {
+  --minidice-gain: #16a34a;
+  --minidice-loss: #dc2626;
+  --minidice-pending: #d97706;
+}
+
+.dark {
+  --minidice-gain: #4ade80;
+  --minidice-loss: #f87171;
+  --minidice-pending: #fbbf24;
+}
+
+@layer base {
+  h1,
+  h2,
+  h3,
+  p,
+  div {
+    word-break: keep-all;
+  }
 }
 
 @keyframes pop {

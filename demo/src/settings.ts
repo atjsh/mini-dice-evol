@@ -1,15 +1,24 @@
 import { useSyncExternalStore } from "react";
 
-import type { EffectChoice } from "./dice/effects/index.ts";
 import type { Face } from "./dice/faces.ts";
 import type { Tier } from "./dice/tier.ts";
 
-/** Per-device settings (MD-0010: the throw effect is kept per device, like the language). */
+export type ThrowInput = "adaptive" | "button" | "grabDrop" | "quickDrop";
+
+const VALID_INPUTS: readonly ThrowInput[] = [
+  "adaptive",
+  "button",
+  "grabDrop",
+  "quickDrop",
+];
+
+/** Per-device settings. */
 export interface Settings {
-  effect: EffectChoice;
+  throwInput: ThrowInput;
+  haptics: boolean;
   /** null: follow `prefers-reduced-motion`. */
   reducedMotion: boolean | null;
-  /** null: detect. */
+  /** null: auto-detect. */
   tier: Tier | null;
   /** Mock server reply delay in ms; "fail" makes the request fail. */
   latency: number | "fail";
@@ -18,7 +27,8 @@ export interface Settings {
 }
 
 const DEFAULTS: Settings = {
-  effect: "random",
+  throwInput: "adaptive",
+  haptics: true,
   reducedMotion: null,
   tier: null,
   latency: 60,
@@ -30,9 +40,17 @@ const KEY = "md-settings";
 function load(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
-    return raw
-      ? { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) }
-      : DEFAULTS;
+    if (!raw) return DEFAULTS;
+    const parsed = JSON.parse(raw) as Partial<Settings>;
+    const throwInput =
+      parsed.throwInput && VALID_INPUTS.includes(parsed.throwInput)
+        ? parsed.throwInput
+        : DEFAULTS.throwInput;
+    return {
+      ...DEFAULTS,
+      ...parsed,
+      throwInput,
+    };
   } catch {
     return DEFAULTS;
   }

@@ -17,7 +17,7 @@ import {
   ROUND,
   supportPoint,
 } from "../cube.ts";
-import { TRAY_RADIUS } from "../effect.ts";
+import { DEFAULT_BOUNDS, type PlayBounds } from "../effect.ts";
 import { FACES, orientationFor, topFace, type Face } from "../faces.ts";
 import {
   axisAngle,
@@ -129,6 +129,8 @@ export interface PlanInput {
   launchAt: number;
   /** Segments that come before the launch (held, hovering, riding a prop). */
   before?: [Seg[], Seg[]];
+  /** Arena bounds; defaults to circular tray when omitted. */
+  bounds?: PlayBounds;
 }
 
 // ——— Evaluating a plan ————————————————————————————————————————————————
@@ -251,18 +253,97 @@ function maybeSwap(
 /** How long a die must spin fast around the moment its steering switches. */
 export const SWAP_BLUR_MS = 30;
 
-/** Just clear of the felt and inside the rim after a touch, so it is not found again. */
-function clear(s: State): State {
+/** Nearest arena wall: signed gap (< 0 means penetration), inward normal, and plane offset. */
+function wallCheck(
+  p: Vec3,
+  q: Quat,
+  bounds: PlayBounds,
+): { gap: number; inward: Vec3; planeD: number } {
+  if (bounds.kind === "circle") {
+    const rh = Math.hypot(p[0], p[2]);
+    if (rh < 1e-6)
+      return { gap: bounds.radius, inward: [1, 0, 0], planeD: -bounds.radius };
+    const dir: Vec3 = [p[0] / rh, 0, p[2] / rh];
+    return {
+      gap: bounds.radius - (rh + reach(q, dir)),
+      inward: [-dir[0], 0, -dir[2]],
+      planeD: -bounds.radius,
+    };
+  }
+  const walls: { gap: number; inward: Vec3; planeD: number }[] = [
+    {
+      gap: p[0] - reach(q, [-1, 0, 0]) - bounds.minX,
+      inward: [1, 0, 0],
+      planeD: bounds.minX,
+    },
+    {
+      gap: bounds.maxX - (p[0] + reach(q, [1, 0, 0])),
+      inward: [-1, 0, 0],
+      planeD: -bounds.maxX,
+    },
+    {
+      gap: p[2] - reach(q, [0, 0, -1]) - bounds.minZ,
+      inward: [0, 0, 1],
+      planeD: bounds.minZ,
+    },
+    {
+      gap: bounds.maxZ - (p[2] + reach(q, [0, 0, 1])),
+      inward: [0, 0, -1],
+      planeD: -bounds.maxZ,
+    },
+  ];
+  let best = walls[0]!;
+  for (let i = 1; i < walls.length; i++)
+    if (walls[i]!.gap < best.gap) best = walls[i]!;
+  return best;
+}
+
+function isCenterInside(p: Vec3, bounds: PlayBounds): boolean {
+  if (bounds.kind === "circle") return Math.hypot(p[0], p[2]) <= bounds.radius;
+  return (
+    p[0] >= bounds.minX &&
+    p[0] <= bounds.maxX &&
+    p[2] >= bounds.minZ &&
+    p[2] <= bounds.maxZ
+  );
+}
+
+function isFullyInside(p: Vec3, margin: number, bounds: PlayBounds): boolean {
+  if (bounds.kind === "circle")
+    return Math.hypot(p[0], p[2]) + margin < bounds.radius;
+  return (
+    p[0] - margin > bounds.minX &&
+    p[0] + margin < bounds.maxX &&
+    p[2] - margin > bounds.minZ &&
+    p[2] + margin < bounds.maxZ
+  );
+}
+
+/** Just clear of the floor and inside the arena walls after a touch, so it is not found again. */
+function clear(s: State, bounds: PlayBounds): State {
   const p: Vec3 = [...s.p];
   p[1] = Math.max(p[1], restHeight(s.q) + 2e-4);
-  const rh = Math.hypot(p[0], p[2]);
-  if (rh > 1e-6) {
-    const dir: Vec3 = [p[0] / rh, 0, p[2] / rh];
-    const over = rh + reach(s.q, dir) - (TRAY_RADIUS - 2e-4);
-    if (over > 0) {
-      p[0] -= dir[0] * over;
-      p[2] -= dir[2] * over;
+  if (bounds.kind === "circle") {
+    const rh = Math.hypot(p[0], p[2]);
+    if (rh > 1e-6) {
+      const dir: Vec3 = [p[0] / rh, 0, p[2] / rh];
+      const over = rh + reach(s.q, dir) - (bounds.radius - 2e-4);
+      if (over > 0) {
+        p[0] -= dir[0] * over;
+        p[2] -= dir[2] * over;
+      }
     }
+  } else {
+    const rxL = reach(s.q, [-1, 0, 0]);
+    const rxR = reach(s.q, [1, 0, 0]);
+    const rzT = reach(s.q, [0, 0, -1]);
+    const rzB = reach(s.q, [0, 0, 1]);
+    const minX = bounds.minX + rxL + 2e-4;
+    const maxX = bounds.maxX - rxR - 2e-4;
+    const minZ = bounds.minZ + rzT + 2e-4;
+    const maxZ = bounds.maxZ - rzB - 2e-4;
+    if (minX <= maxX) p[0] = Math.max(minX, Math.min(maxX, p[0]));
+    if (minZ <= maxZ) p[2] = Math.max(minZ, Math.min(maxZ, p[2]));
   }
   return { ...s, p };
 }
@@ -280,9 +361,10 @@ function settle(
   s: State,
   t: number,
   other: { now: Pose | null; at: ((x: number) => Pose | null) | null },
+  bounds: PlayBounds,
   force = false,
 ): Pose | null {
-  const lim = TRAY_RADIUS - 0.8;
+  const lim = bounds.kind === "circle" ? bounds.radius - 0.8 : 0;
   const axes = [
     rotate(s.q, [1, 0, 0]),
     rotate(s.q, [0, 1, 0]),
@@ -358,13 +440,26 @@ function settle(
     if (o && contact(end, c.qf, o.p, o.q, 1.03, 1.03).depth > 0) return o;
     return null;
   };
-  /** Keep the end on the felt, inside the rim. */
+  /** Keep the end inside the arena bounds. */
   const inside = (c: ReturnType<typeof plan>) => {
     const end = endOf(c);
-    const r = Math.hypot(end[0], end[2]);
-    if (r > lim) {
-      const k = lim / r;
-      c.slide = [end[0] * k - c.landed[0], 0, end[2] * k - c.landed[2]];
+    if (bounds.kind === "circle") {
+      const r = Math.hypot(end[0], end[2]);
+      if (r > lim) {
+        const k = lim / r;
+        c.slide = [end[0] * k - c.landed[0], 0, end[2] * k - c.landed[2]];
+      }
+    } else {
+      const pad = 0.78;
+      const cx = (bounds.minX + bounds.maxX) / 2;
+      const cz = (bounds.minZ + bounds.maxZ) / 2;
+      const minX = Math.min(bounds.minX + pad, cx);
+      const maxX = Math.max(bounds.maxX - pad, cx);
+      const minZ = Math.min(bounds.minZ + pad, cz);
+      const maxZ = Math.max(bounds.maxZ - pad, cz);
+      const nx = Math.max(minX, Math.min(maxX, end[0]));
+      const nz = Math.max(minZ, Math.min(maxZ, end[2]));
+      c.slide = [nx - c.landed[0], 0, nz - c.landed[2]];
     }
   };
   const options = ups.map(plan);
@@ -394,31 +489,40 @@ function settle(
   return { p: end, q: pick.qf };
 }
 
-/** A hop over the near rim towards the player and out of view. */
-function leave(s: State, side: -1 | 1, r: () => number): State {
+/** A hop over the near edge towards the player and out of view. */
+function leave(
+  s: State,
+  side: -1 | 1,
+  r: () => number,
+  bounds: PlayBounds,
+): State {
   const T = 0.5;
   // Each die has its own lane out, on its own side, so the two never cross on the way.
-  const target: Vec3 = [side * (1.3 + 0.4 * r()), 1.8, 5.4];
+  const outZ = bounds.kind === "rect" ? bounds.maxZ + 2.2 : 5.4;
+  const cx = bounds.kind === "rect" ? (bounds.minX + bounds.maxX) / 2 : 0;
+  const target: Vec3 = [cx + side * (1.3 + 0.4 * r()), 1.8, outZ];
   let vy = (target[1] - s.p[1] + 0.5 * G * T * T) / T;
   const v: Vec3 = [(target[0] - s.p[0]) / T, vy, (target[2] - s.p[2]) / T];
-  // Clear the rim with room to spare.
-  for (let n = 0; n < 20; n++) {
-    let clear = true;
-    for (let tau = 0; tau < T; tau += 0.01) {
-      const st = fly({ ...s, v }, tau);
-      const rh = Math.hypot(st.p[0], st.p[2]);
-      if (
-        rh > TRAY_RADIUS - 0.9 &&
-        rh < TRAY_RADIUS + 0.9 &&
-        st.p[1] - MAX_REACH < RIM_HEIGHT + 0.15
-      ) {
-        clear = false;
-        break;
+  // Clear the rim with room to spare (circle tray mode).
+  if (bounds.kind === "circle") {
+    for (let n = 0; n < 20; n++) {
+      let clearRim = true;
+      for (let tau = 0; tau < T; tau += 0.01) {
+        const st = fly({ ...s, v }, tau);
+        const rh = Math.hypot(st.p[0], st.p[2]);
+        if (
+          rh > bounds.radius - 0.9 &&
+          rh < bounds.radius + 0.9 &&
+          st.p[1] - MAX_REACH < RIM_HEIGHT + 0.15
+        ) {
+          clearRim = false;
+          break;
+        }
       }
+      if (clearRim) break;
+      vy += 1.5;
+      v[1] = vy;
     }
-    if (clear) break;
-    vy += 1.5;
-    v[1] = vy;
   }
   const spin = Math.max(len(s.w), SWAP_SPIN * 1.15);
   const w = scale(unit(len(s.w) > 1e-6 ? s.w : [1, 0, 0]), spin);
@@ -427,6 +531,7 @@ function leave(s: State, side: -1 | 1, r: () => number): State {
 
 export function planThrow(input: PlanInput): ThrowPlan {
   const { seed, replyAt, faces, failedAt, launch, launchAt } = input;
+  const bounds = input.bounds ?? DEFAULT_BOUNDS;
   const sims: [Sim, Sim] = [0, 1].map((i) => ({
     i: i as 0 | 1,
     segs: [...(input.before?.[i] ?? [])],
@@ -527,11 +632,13 @@ export function planThrow(input: PlanInput): ThrowPlan {
       if (!flying(sim)) continue;
       const t0 = sim.flight!.t0;
       if (sim.leaving) {
-        // Out of view once past the near rim and on the way down.
+        // Out of view once past the near edge and on the way down.
+        const outEdge =
+          bounds.kind === "rect" ? bounds.maxZ + 1.6 : bounds.radius + 1.6;
         find(
           (x) => {
             const st = stateAt(sim, x)!;
-            return st.p[2] > TRAY_RADIUS + 1.6 && st.p[1] < 1.5 ? -1 : 1;
+            return st.p[2] > outEdge && st.p[1] < 1.5 ? -1 : 1;
           },
           t0,
           sim.i,
@@ -550,20 +657,16 @@ export function planThrow(input: PlanInput): ThrowPlan {
       );
       if (sim.entering) {
         const st = stateAt(sim, t)!;
-        if (Math.hypot(st.p[0], st.p[2]) + MAX_REACH < TRAY_RADIUS)
-          sim.entering = false;
+        if (isFullyInside(st.p, MAX_REACH, bounds)) sim.entering = false;
       }
       if (!sim.entering)
         find(
           (x) => {
             const st = stateAt(sim, x)!;
-            const rh = Math.hypot(st.p[0], st.p[2]);
-            // A wall at any height: a die in the tray never sails over the rim (only a
-            // planned hop off the table does, and that skips this check).
-            // Only from inside: a die thrown back in from outside passes over it, high.
-            if (rh < 1e-6 || rh > TRAY_RADIUS) return 1;
-            const dir: Vec3 = [st.p[0] / rh, 0, st.p[2] / rh];
-            return TRAY_RADIUS - (rh + reach(st.q, dir));
+            // A wall at any height: a die inside never sails out (only a planned hop off
+            // the table does, and that skips this check).
+            if (!isCenterInside(st.p, bounds)) return 1;
+            return wallCheck(st.p, st.q, bounds).gap;
           },
           t0 - 0.5,
           sim.i,
@@ -630,12 +733,20 @@ export function planThrow(input: PlanInput): ThrowPlan {
       sim.segs.push({ kind: "hidden", t0: tc, t1: back, p: last.p, q: last.q });
       sim.swapAt ??= Math.max(replyAt, tc);
       const r = draw(seed, sim.i, 1000);
-      const x0 = sim.i ? 0.95 : -0.95;
+      const cx = bounds.kind === "rect" ? (bounds.minX + bounds.maxX) / 2 : 0;
+      const cz = bounds.kind === "rect" ? (bounds.minZ + bounds.maxZ) / 2 : 0;
+      const x0 = cx + (sim.i ? 0.95 : -0.95);
+      const z0 = bounds.kind === "rect" ? bounds.maxZ + 2.6 : 6.2;
+      const dz = cz - z0;
       sim.flight = {
         t0: back,
         s: {
-          p: [x0, 2.6, 6.2],
-          v: [-x0 * 0.4 + (r() - 0.5) * 0.6, 9.5, -8.4 - r()],
+          p: [x0, 2.6, z0],
+          v: [
+            -(x0 - cx) * 0.4 + (r() - 0.5) * 0.6,
+            9.5,
+            bounds.kind === "rect" ? dz * 1.35 - r() : -8.4 - r(),
+          ],
           q: last.q,
           w: scale(
             unit([1, (r() - 0.5) * 0.6, (r() - 0.5) * 0.6]),
@@ -675,16 +786,22 @@ export function planThrow(input: PlanInput): ThrowPlan {
         const sep = c.depth / 2 + (pressed ? 0.01 : 3e-3);
         const part = pressed ? 1.2 : 0;
         const out = [
-          clear({
-            ...na,
-            p: add(na.p, scale(n, sep)),
-            v: add(na.v, scale(n, part)),
-          }),
-          clear({
-            ...nb,
-            p: sub(nb.p, scale(n, sep)),
-            v: sub(nb.v, scale(n, part)),
-          }),
+          clear(
+            {
+              ...na,
+              p: add(na.p, scale(n, sep)),
+              v: add(na.v, scale(n, part)),
+            },
+            bounds,
+          ),
+          clear(
+            {
+              ...nb,
+              p: sub(nb.p, scale(n, sep)),
+              v: sub(nb.v, scale(n, part)),
+            },
+            bounds,
+          ),
         ];
         for (const sim of sims) {
           // A die on its way off the table is re-aimed at its lane.
@@ -696,6 +813,7 @@ export function planThrow(input: PlanInput): ThrowPlan {
                   st,
                   sideOf(sim, tc),
                   draw(seed, sim.i, 500 + sim.contacts),
+                  bounds,
                 )
               : st,
           };
@@ -709,17 +827,20 @@ export function planThrow(input: PlanInput): ThrowPlan {
         const chatter = tc - fl.lastTouch < 25;
         endFlight(fl, tc);
         fl.lastTouch = tc;
-        const out = clear({
-          ...bounce(st, point, normal, 0.4, 0.2),
-          p: add(st.p, scale(normal, c.depth + 2e-3)),
-        });
+        const out = clear(
+          {
+            ...bounce(st, point, normal, 0.4, 0.2),
+            p: add(st.p, scale(normal, c.depth + 2e-3)),
+          },
+          bounds,
+        );
         const swappedFl = fl.swapAt !== null && fl.swapAt <= tc;
         const onFelt = out.p[1] - restHeight(out.q) < 0.08;
         if (
           chatter &&
           swappedFl &&
           onFelt &&
-          settle(fl, out, tc, otherPose(fl, tc))
+          settle(fl, out, tc, otherPose(fl, tc), bounds)
         ) {
           // Settled beside it.
         } else if (chatter) {
@@ -747,16 +868,14 @@ export function planThrow(input: PlanInput): ThrowPlan {
     const level = (speed > 9 ? 2 : speed > 4 ? 1 : 0) as 0 | 1 | 2;
 
     if (ev.kind === "rim") {
-      const rh = Math.hypot(st.p[0], st.p[2]);
-      const dir: Vec3 = [st.p[0] / rh, 0, st.p[2] / rh];
-      const inward = scale(dir, -1);
+      const wall = wallCheck(st.p, st.q, bounds);
       let out = resolve(
         st,
-        inward,
+        wall.inward,
         contactPoints(
           st,
-          inward,
-          -TRAY_RADIUS,
+          wall.inward,
+          wall.planeD,
           0.5 - ROUND,
           ROUND,
           axesOf(st.q),
@@ -764,37 +883,44 @@ export function planThrow(input: PlanInput): ThrowPlan {
         0.5,
         0.2,
       );
-      if (!swapped && !failed(tc)) out = lively(out, r);
+      if (!swapped && !failed(tc)) out = lively(out, r, bounds);
       cues.push({ at: tc, name: "rim", level });
       sim.lastTouch = tc;
-      sim.flight = { t0: tc, s: clear(out) };
+      sim.flight = { t0: tc, s: clear(out, bounds) };
       continue;
     }
 
-    // The felt.
+    // The floor.
     cues.push({ at: tc, name: "clack", level });
     const points = contactPoints(st, UP, 0, 0.5 - ROUND, ROUND, axesOf(st.q));
     const chatter = tc - sim.lastTouch < 25;
     sim.lastTouch = tc;
     if (sim.contacts > MAX_EVENTS) {
       // Out of contacts (never in practice): settle if steered, else leave and come back.
-      if (swapped) settle(sim, clear(st), tc, otherPose(sim, tc), true);
+      if (swapped)
+        settle(sim, clear(st, bounds), tc, otherPose(sim, tc), bounds, true);
       else {
         sim.leaving = true;
-        sim.flight = { t0: tc, s: leave(clear(st), sideOf(sim, tc), r) };
+        sim.flight = {
+          t0: tc,
+          s: leave(clear(st, bounds), sideOf(sim, tc), r, bounds),
+        };
       }
       continue;
     }
     if (failed(tc) || (!swapped && tc - launchAt >= LIVELY_MS)) {
       sim.leaving = true;
       cues.push({ at: tc, name: "hop", level: 2 });
-      sim.flight = { t0: tc, s: leave(clear(st), sideOf(sim, tc), r) };
+      sim.flight = {
+        t0: tc,
+        s: leave(clear(st, bounds), sideOf(sim, tc), r, bounds),
+      };
       continue;
     }
     if (!swapped) {
       // Lively: the reply is still out, so the dice keep tumbling.
       const out = resolve(st, UP, points, 0.5 + 0.1 * r(), 0.3);
-      sim.flight = { t0: tc, s: clear(lively(out, r)) };
+      sim.flight = { t0: tc, s: clear(lively(out, r, bounds), bounds) };
       continue;
     }
     settleFrom ??= tc;
@@ -803,7 +929,7 @@ export function planThrow(input: PlanInput): ThrowPlan {
     // what speed it has left.
     const settled =
       (out.v[1] < 2 || chatter) &&
-      settle(sim, clear(out), tc, otherPose(sim, tc));
+      settle(sim, clear(out, bounds), tc, otherPose(sim, tc), bounds);
     if (settled) {
       cues.push({
         at: sim.segs[sim.segs.length - 2]!.t1,
@@ -819,10 +945,10 @@ export function planThrow(input: PlanInput): ThrowPlan {
       if (len(away) < 0.5) away = [0, 0, 1];
       sim.flight = {
         t0: tc,
-        s: clear({ ...out, v: [away[0] * 2.2, 2.6, away[2] * 2.2] }),
+        s: clear({ ...out, v: [away[0] * 2.2, 2.6, away[2] * 2.2] }, bounds),
       };
     } else {
-      sim.flight = { t0: tc, s: clear(out) };
+      sim.flight = { t0: tc, s: clear(out, bounds) };
     }
   }
 
@@ -837,16 +963,23 @@ export function planThrow(input: PlanInput): ThrowPlan {
 }
 
 /** Lively contact: a hop and a fast spin, so the die keeps tumbling (and can still be steered). */
-function lively(s: State, r: () => number): State {
+function lively(s: State, r: () => number, bounds: PlayBounds): State {
   const v: Vec3 = [...s.v];
   if (v[1] < 4) v[1] = 4 + 1.5 * r();
-  // Near the rim, head back in rather than out.
-  const rh = Math.hypot(s.p[0], s.p[2]);
-  if (rh > TRAY_RADIUS - 1.4 && v[0] * s.p[0] + v[2] * s.p[2] > 0) {
-    const n: Vec3 = [s.p[0] / rh, 0, s.p[2] / rh];
-    const out = v[0] * n[0] + v[2] * n[2];
-    v[0] -= 2 * out * n[0];
-    v[2] -= 2 * out * n[2];
+  // Near a wall, head back in rather than out.
+  if (bounds.kind === "circle") {
+    const rh = Math.hypot(s.p[0], s.p[2]);
+    if (rh > bounds.radius - 1.4 && v[0] * s.p[0] + v[2] * s.p[2] > 0) {
+      const n: Vec3 = [s.p[0] / rh, 0, s.p[2] / rh];
+      const out = v[0] * n[0] + v[2] * n[2];
+      v[0] -= 2 * out * n[0];
+      v[2] -= 2 * out * n[2];
+    }
+  } else {
+    if (s.p[0] < bounds.minX + 1.4 && v[0] < 0) v[0] = -v[0];
+    if (s.p[0] > bounds.maxX - 1.4 && v[0] > 0) v[0] = -v[0];
+    if (s.p[2] < bounds.minZ + 1.4 && v[2] < 0) v[2] = -v[2];
+    if (s.p[2] > bounds.maxZ - 1.4 && v[2] > 0) v[2] = -v[2];
   }
   const h = Math.hypot(v[0], v[2]);
   if (h < 1.5) {

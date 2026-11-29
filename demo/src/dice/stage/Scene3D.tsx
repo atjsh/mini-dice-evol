@@ -13,6 +13,7 @@ import {
   MeshBasicMaterial,
   MeshMatcapMaterial,
   Object3D,
+  PerspectiveCamera,
   Plane,
   PlaneGeometry,
   Quaternion,
@@ -29,7 +30,14 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 import type { ThrowController } from "../controller.ts";
-import { REST, REST_YAW, TRAY_RADIUS, type DiceEffect } from "../effect.ts";
+import {
+  DEFAULT_BOUNDS,
+  REST,
+  REST_YAW,
+  TRAY_RADIUS,
+  type DiceEffect,
+  type PlayBounds,
+} from "../effect.ts";
 import { EFFECTS } from "../effects/index.ts";
 import { orientationFor, type Face } from "../faces.ts";
 import {
@@ -51,7 +59,7 @@ import {
   type Throw,
 } from "../sampler.ts";
 import { TIERS, type Tier } from "../tier.ts";
-import { HOLD_Y, type HoldState } from "./hold.ts";
+import { HOLD_Y, OVERLAY_HOLD_Y, type HoldState } from "./hold.ts";
 import { blobShadow } from "./shadow.ts";
 import {
   dieAtlas,
@@ -62,13 +70,33 @@ import {
   shadowTex,
 } from "./textures.ts";
 
-/** Dealer felt inside the black stage (MD-0009, owner's choice). */
+/** Dealer felt inside the tray mode stage (used by #/frames). */
 export const FELT = "#1f4a3a";
 
 export interface StageStats {
   fps: number;
   draws: number;
 }
+
+export interface ShrinkAnim {
+  active: boolean;
+  startedAt: number;
+  durationMs: number;
+  from: [Pose, Pose];
+  faces: [Face, Face];
+  /** Live getter returning the two mini DieFace slot rects inside the player's roll bubble. */
+  getTargets: () => [DOMRect, DOMRect] | null;
+  /** Called right as the 3D dice reach the bubble slots so the 2D icons cross-fade in seamlessly. */
+  onReveal?: () => void;
+  revealed?: boolean;
+  onComplete: () => void;
+}
+
+export type ClientProjector = (
+  clientX: number,
+  clientY: number,
+  planeY?: number,
+) => Vec3 | null;
 
 interface Props {
   controller: ThrowController;
@@ -82,6 +110,20 @@ interface Props {
   frozenAt?: number;
   /** Grab & Drop: the pointer while the player holds the dice. */
   hold?: RefObject<HoldState>;
+  /** "overlay": transparent full-chat-pane layer with overhead camera; "tray": circular felt tray. */
+  mode?: "overlay" | "tray";
+  /** Updated with the live viewport rectangular bounds in "overlay" mode. */
+  boundsRef?: RefObject<PlayBounds>;
+  /** Reserved height (px) at the bottom for the sticky dock in "overlay" mode. */
+  dockInsetPx?: number;
+  /** Reserved height (px) at the top for the mobile header in "overlay" mode. */
+  topInsetPx?: number;
+  /** Mutable ref receiving a client-px → world-plane projector in "overlay" mode. */
+  projectorRef?: RefObject<ClientProjector | null>;
+  /** Driven outside React to shrink landed dice into the player's roll chat bubble. */
+  shrinkTargetRef?: RefObject<ShrinkAnim | null>;
+  /** In "overlay" mode, whether idle dice should remain visible (false once shrunk into bubble). */
+  visibleIdle?: boolean;
 }
 
 /** Remaps a box's six face groups into the 3×2 atlas and merges them into one group. */
@@ -89,8 +131,6 @@ function atlasBox(): RoundedBoxGeometry {
   const geo = new RoundedBoxGeometry(1, 1, 1, 3, 0.14);
   const uv = geo.getAttribute("uv") as BufferAttribute;
   const index = geo.getIndex();
-  // BoxGeometry's groups come in ATLAS_ORDER, so group g maps to atlas cell g.
-  // RoundedBoxGeometry is not indexed: a group's range then counts vertices directly.
   geo.groups.forEach((group, cell) => {
     const col = cell % 3;
     const row = Math.floor(cell / 3);
@@ -110,10 +150,11 @@ function atlasBox(): RoundedBoxGeometry {
 const tmp = new Object3D();
 const up = new Vector3(0, 1, 0);
 const q3 = new Quaternion();
+const qFrom = new Quaternion();
+const qTo = new Quaternion();
 const hidden = new Matrix4().makeScale(0, 0, 0);
 const toThree = (q: Quat) => q3.set(q[0], q[1], q[2], q[3]);
 
-/** An open bowl: unit radius, 0.5 deep, with a rolled lip that catches the light. */
 function bowl(): LatheGeometry {
   return new LatheGeometry(
     [
@@ -130,7 +171,6 @@ function bowl(): LatheGeometry {
   );
 }
 
-/** One shadow quad per die, with a per-die strength (`alpha`) the renderer writes each frame. */
 function shadowPlane() {
   const g = new PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   g.setAttribute("alpha", new InstancedBufferAttribute(new Float32Array(2), 1));
@@ -163,7 +203,6 @@ function shadowMaterial() {
   return m;
 }
 
-/** Hinge, arm and the bowl's outside, merged into one geometry (one draw). */
 function spoonOutside() {
   const parts = [
     new BoxGeometry(0.6, 0.16, 0.3).translate(0, -0.02, 0),
@@ -175,16 +214,10 @@ function spoonOutside() {
   return merged;
 }
 
-/**
- * Ivory die material with tangent-space pip normals and geometric-normal horizon clamping:
- * a concave pip on a shadowed side face can darken (cavity shadow) but cannot catch direct
- * matcap highlights from behind the die.
- */
 function dieMaterial(mc: CanvasTexture) {
   const m = new MeshMatcapMaterial({
     matcap: mc,
     map: dieAtlas(),
-    // The pips are sunk into the faces.
     normalMap: dieNormal(),
     normalScale: new Vector2(0.85, 0.85),
     transparent: true,
@@ -214,7 +247,6 @@ function makeAssets() {
     shadowMat: shadowMaterial(),
     feltGeo: new CircleGeometry(TRAY_RADIUS, 72).rotateX(-Math.PI / 2),
     feltMat: new MeshBasicMaterial({ map: feltTex(FELT) }),
-    // The tray's raised rim: the wall dice bounce off.
     rimGeo: new LatheGeometry(
       [
         [TRAY_RADIUS, 0],
@@ -232,9 +264,6 @@ function makeAssets() {
       color: "#6b452b",
       side: DoubleSide,
     }),
-    // A dice cup, mouth down: a tapered wall with a lip, open at the bottom. Its origin is
-    // the mouth, on the felt. Inner radius 1.6 at die-top height, so both dice fit whatever
-    // way they are turned.
     cupGeo: new LatheGeometry(
       [
         [0, 1.92],
@@ -256,7 +285,6 @@ function makeAssets() {
       transparent: true,
       side: DoubleSide,
     }),
-    // The spoon in two draws: its outside (hinge, arm, bowl) and the darker inside of the bowl.
     spoonGeo: spoonOutside(),
     spoonInGeo: bowl().scale(1.6, 1, 1).translate(0, -0.06, 1.55),
     woodMat: new MeshMatcapMaterial({ matcap: mc, color: "#c58444" }),
@@ -272,7 +300,6 @@ function makeAssets() {
       depthWrite: false,
       side: DoubleSide,
     }),
-    // Turned once to face the fixed camera.
     sparkGeo: new PlaneGeometry(0.11, 0.11).rotateX(-0.87),
     sparkMat: new MeshBasicMaterial({
       color: "#ffffff",
@@ -283,6 +310,19 @@ function makeAssets() {
 }
 
 type Assets = ReturnType<typeof makeAssets>;
+
+const OVERLAY_FOV = 42;
+const EMERGE_MS = 135;
+
+function easeOutBack(x: number): number {
+  const c1 = 1.4;
+  const c3 = c1 + 1;
+  return 1 + c3 * (x - 1) ** 3 + c1 * (x - 1) ** 2;
+}
+
+function easeInOutCubic(x: number): number {
+  return x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
+}
 
 interface DriverArgs {
   assets: Assets;
@@ -295,56 +335,103 @@ interface DriverArgs {
     rune: RefObject<Group | null>;
   };
   controller: ThrowController;
-  /** Renders one frame now. Called at most once per animation frame. */
   draw: () => void;
   camera: Camera;
+  domElement: HTMLCanvasElement;
   onCue: (name: string, level: number) => void;
   restFaces: [Face, Face];
   rest?: [Pose, Pose] | null;
   cap: number;
   frozenAt?: number;
   hold?: RefObject<HoldState>;
+  mode: "overlay" | "tray";
+  boundsRef?: RefObject<PlayBounds>;
+  shrinkTargetRef?: RefObject<ShrinkAnim | null>;
+  visibleIdle: boolean;
+  diePxRef: RefObject<number>;
 }
 
-/**
- * Runs once per display frame on its own requestAnimationFrame loop (GSAP's shared ticker skips
- * frames above 240 Hz); renders only while something moves. Returns a cleanup.
- */
 function runDriver({
   assets,
   refs,
   controller,
   draw,
   camera,
+  domElement,
   onCue,
   restFaces,
   rest,
   cap,
   frozenAt,
   hold,
+  mode,
+  boundsRef,
+  shrinkTargetRef,
+  visibleIdle,
+  diePxRef,
 }: DriverArgs): () => void {
   const particles: Particle[] = [];
   let lastT = 0;
   let lastId = -1;
   let settled = false;
-  // A throw that already ended when the driver (re)starts, e.g. as the dice come to rest and
-  // the resting pose changes: it is drawn at rest, its cues and bursts are not played again.
   const ended = controller.state;
   if (ended && ended.status !== "throwing") {
     lastId = ended.id;
     settled = true;
   }
-  /** After a failed throw the dice are put back where they lay, fading in (ms), or null. */
   let returning: number | null = null;
+  let clearedIdle = false;
+
+  const ray = new Raycaster();
+  const ndc = new Vector2();
+  const holdPlane = new Plane(
+    new Vector3(0, 1, 0),
+    -(mode === "overlay" ? OVERLAY_HOLD_Y : HOLD_Y),
+  );
+  const floorPlane = new Plane(new Vector3(0, 1, 0), -0.5);
+  const hit = new Vector3();
+
+  const projectClientToFloor = (cx: number, cy: number): Vec3 | null => {
+    const r = domElement.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    ndc.set(
+      ((cx - r.left) / r.width) * 2 - 1,
+      -((cy - r.top) / r.height) * 2 + 1,
+    );
+    ray.setFromCamera(ndc, camera);
+    return ray.ray.intersectPlane(floorPlane, hit) ? [hit.x, 0.5, hit.z] : null;
+  };
+
+  const hideAll = () => {
+    const d = refs.dice.current;
+    const s = refs.shadows.current;
+    if (!d || !s) return;
+    const alpha = assets.shadowGeo.getAttribute(
+      "alpha",
+    ) as InstancedBufferAttribute;
+    for (const i of [0, 1] as const) {
+      d.setMatrixAt(i, hidden);
+      s.setMatrixAt(i, hidden);
+      alpha.setX(i, 0);
+    }
+    d.instanceMatrix.needsUpdate = true;
+    s.instanceMatrix.needsUpdate = true;
+    alpha.needsUpdate = true;
+    if (refs.cup.current) refs.cup.current.visible = false;
+    if (refs.spoon.current) refs.spoon.current.visible = false;
+    if (refs.rune.current) refs.rune.current.visible = false;
+  };
 
   const apply = (
     f: Frame | null,
     effect: DiceEffect | null = null,
     fade = 1,
+    scaleMul = 1,
   ) => {
     const d = refs.dice.current;
     const s = refs.shadows.current;
     if (!d || !s) return;
+    const bounds = mode === "overlay" ? boundsRef?.current : DEFAULT_BOUNDS;
     const alpha = assets.shadowGeo.getAttribute(
       "alpha",
     ) as InstancedBufferAttribute;
@@ -357,8 +444,8 @@ function runDriver({
         : (rest?.[i]?.q ??
           mul(fromEulerDeg([0, REST_YAW[i], 0]), orientationFor(restFaces[i])));
       const op = (node?.opacity ?? 1) * fade;
-      const sc = node?.scale ?? 1;
-      if (op < 0.02) {
+      const sc = (node?.scale ?? 1) * scaleMul;
+      if (op < 0.02 || sc < 0.02) {
         d.setMatrixAt(i, hidden);
       } else {
         tmp.position.set(pos[0], pos[1], pos[2]);
@@ -368,19 +455,17 @@ function runDriver({
         d.setMatrixAt(i, tmp.matrix);
         opacity = Math.min(opacity, op);
       }
-      // Blob shadow: from an explicit shadow track, else under the die and fading with height.
       const sn = f?.nodes[i ? "shadow1" : "shadow0"];
       if (sn?.animated) {
         tmp.position.set(sn.position[0], 0.012, sn.position[2]);
-        tmp.scale.setScalar(1.3 * sn.scale);
-        alpha.setX(i, sn.opacity);
+        tmp.scale.setScalar(1.3 * sn.scale * scaleMul);
+        alpha.setX(i, sn.opacity * fade);
       } else {
-        const b = blobShadow(pos, op, sc);
+        const b = blobShadow(pos, op, sc, bounds);
         tmp.position.set(b.x, 0.012, b.z);
         tmp.scale.setScalar(b.alpha > 0.002 ? b.size : 0);
         alpha.setX(i, b.alpha);
       }
-      // Square to the die: turned with its most level local axis.
       const ax = [rotate(rot, [1, 0, 0]), rotate(rot, [0, 0, 1])];
       const a = Math.abs(ax[0]![1]) < Math.abs(ax[1]![1]) ? ax[0]! : ax[1]!;
       tmp.quaternion.setFromAxisAngle(up, Math.atan2(-a[2], a[0]));
@@ -398,7 +483,7 @@ function runDriver({
       mat?: { opacity: number },
     ) => {
       if (!obj) return;
-      const on = Boolean(effect?.props.includes(name));
+      const on = mode === "tray" && Boolean(effect?.props.includes(name));
       const n = f?.nodes[name];
       obj.visible =
         on && Boolean(n) && (n?.opacity ?? 1) > 0.01 && (n?.scale ?? 1) > 0.01;
@@ -413,20 +498,13 @@ function runDriver({
     placeProp(refs.rune.current, "rune", assets.runeMat);
   };
 
-  const ray = new Raycaster();
-  const ndc = new Vector2();
-  const plane = new Plane(new Vector3(0, 1, 0), -HOLD_Y);
-  const hit = new Vector3();
   let wasHeld = false;
 
-  /**
-   * Grab & Drop: the held dice follow the pointer on a spring (they lag, and rise from where
-   * they lay), lean into the motion, and sway a little. What the spring does is what they
-   * are let go with.
-   */
   const holdFrame = (h: HoldState, now: number) => {
+    const holdY = mode === "overlay" ? OVERLAY_HOLD_Y : HOLD_Y;
+    const bounds = mode === "overlay" ? boundsRef?.current : undefined;
     const base = ([0, 1] as const).map((i) => ({
-      p: rest?.[i]?.p ?? REST[i],
+      p: h.emergeFrom?.[i] ?? rest?.[i]?.p ?? REST[i],
       q:
         rest?.[i]?.q ??
         mul(fromEulerDeg([0, REST_YAW[i], 0]), orientationFor(restFaces[i])),
@@ -445,25 +523,26 @@ function runDriver({
     }
     ndc.set(h.ndc[0], h.ndc[1]);
     ray.setFromCamera(ndc, camera);
-    // The pair's middle stays within 1.4 of the tray's, so both held dice stay in view
-    // even on a narrow stage.
-    const raw: Vec3 = ray.ray.intersectPlane(plane, hit)
-      ? [hit.x, HOLD_Y, hit.z]
-      : [0, HOLD_Y, 0];
-    const rh = Math.hypot(raw[0], raw[2]);
-    const c = clampHeld(
-      rh > 1.4 ? [(raw[0] * 1.4) / rh, HOLD_Y, (raw[2] * 1.4) / rh] : raw,
-    );
+    const raw: Vec3 = ray.ray.intersectPlane(holdPlane, hit)
+      ? [hit.x, holdY, hit.z]
+      : [0, holdY, 0];
+    let c: Vec3;
+    if (mode === "overlay" && bounds?.kind === "rect") {
+      c = clampHeld(raw, bounds);
+    } else {
+      const rh = Math.hypot(raw[0], raw[2]);
+      c = clampHeld(
+        rh > 1.4 ? [(raw[0] * 1.4) / rh, holdY, (raw[2] * 1.4) / rh] : raw,
+      );
+    }
     const dt = Math.min(0.05, Math.max(0, (now - h.last) / 1000));
     h.last = now;
-    // Critically damped (a touch under): ω 16 rad/s settles in about a quarter second.
     const w = 16;
     const zeta = 0.85;
     const steps = Math.max(1, Math.ceil(dt / 0.004));
     for (const i of [0, 1] as const) {
       const sway = Math.sin(now / (170 + i * 37) + i) * 0.06;
       const target: Vec3 = [
-        // The pair kept along the line it lay on, so the two never cross.
         c[0] + dir[0] * (i ? 0.78 : -0.78),
         c[1] + sway,
         c[2] + dir[2] * (i ? 0.78 : -0.78),
@@ -478,7 +557,6 @@ function runDriver({
         }
       }
     }
-    // Leaning into the motion: the top tips the way it moves (up to about 25°).
     const rot = [0, 1].map((i) => {
       const v = h.vel[i]!;
       const sp = Math.hypot(v[0], v[2]);
@@ -497,33 +575,128 @@ function runDriver({
       rest: rest ?? undefined,
       releasedAt: null,
       grab: { at: h.at, vel: h.vel, rot },
+      bounds,
     };
-    apply(sample(EFFECTS.grabDrop, held, 0), EFFECTS.grabDrop);
+    const emergeU =
+      mode === "overlay" && h.startedAt > 0
+        ? Math.min(1, Math.max(0, (now - h.startedAt) / EMERGE_MS))
+        : 1;
+    const scaleMul = emergeU < 1 ? 0.35 + 0.65 * easeOutBack(emergeU) : 1;
+    apply(sample(EFFECTS.grabDrop, held, 0), EFFECTS.grabDrop, 1, scaleMul);
   };
+
+  const shrinkFrame = (anim: ShrinkAnim, now: number): boolean => {
+    const d = refs.dice.current;
+    const s = refs.shadows.current;
+    if (!d || !s) return false;
+    const targets = anim.getTargets();
+    if (!targets) {
+      anim.active = false;
+      hideAll();
+      anim.onComplete();
+      return true;
+    }
+    const u = Math.min(
+      1,
+      Math.max(0, (now - anim.startedAt) / anim.durationMs),
+    );
+    const e = easeInOutCubic(u);
+    const alpha = assets.shadowGeo.getAttribute(
+      "alpha",
+    ) as InstancedBufferAttribute;
+    const bounds = boundsRef?.current;
+    const diePx = Math.max(36, diePxRef.current);
+    if (u >= 0.82 && !anim.revealed) {
+      anim.revealed = true;
+      anim.onReveal?.();
+    }
+    const fadeOut = u > 0.84 ? Math.max(0, 1 - (u - 0.84) / 0.16) : 1;
+
+    for (const i of [0, 1] as const) {
+      const rect = targets[i];
+      const to = projectClientToFloor(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      );
+      if (!to) {
+        anim.active = false;
+        hideAll();
+        anim.onComplete();
+        return true;
+      }
+      const from = anim.from[i];
+      const arcY = Math.sin(Math.PI * u) * 0.65;
+      const px = from.p[0] + (to[0] - from.p[0]) * e;
+      const py = from.p[1] + (to[1] - from.p[1]) * e + arcY;
+      const pz = from.p[2] + (to[2] - from.p[2]) * e;
+
+      const targetScale = Math.max(0.24, Math.min(0.65, rect.width / diePx));
+      const sc = 1 + (targetScale - 1) * e;
+
+      qFrom.set(from.q[0], from.q[1], from.q[2], from.q[3]);
+      const goalQ = orientationFor(anim.faces[i], 0);
+      qTo.set(goalQ[0], goalQ[1], goalQ[2], goalQ[3]);
+      qFrom.slerp(qTo, e);
+
+      tmp.position.set(px, py, pz);
+      tmp.quaternion.copy(qFrom);
+      tmp.scale.setScalar(sc);
+      tmp.updateMatrix();
+      d.setMatrixAt(i, tmp.matrix);
+
+      const b = blobShadow([px, py, pz], fadeOut * (1 - u) ** 2, sc, bounds);
+      tmp.position.set(b.x, 0.012, b.z);
+      tmp.scale.setScalar(b.alpha > 0.002 ? b.size : 0);
+      tmp.quaternion.identity();
+      tmp.updateMatrix();
+      s.setMatrixAt(i, tmp.matrix);
+      alpha.setX(i, b.alpha);
+    }
+    assets.dieMat.opacity = fadeOut;
+    d.instanceMatrix.needsUpdate = true;
+    s.instanceMatrix.needsUpdate = true;
+    alpha.needsUpdate = true;
+
+    if (u >= 1) {
+      anim.active = false;
+      hideAll();
+      anim.onComplete();
+    }
+    return true;
+  };
+
   const tick = () => {
     const c = controller.state;
     const now =
       frozenAt !== undefined && c ? c.startedAt + frozenAt : performance.now();
     let render = false;
     const h = hold?.current;
+    const shrink = shrinkTargetRef?.current;
     const throwing = c?.status === "throwing";
     const holding = Boolean(h?.active);
+    const shrinking = Boolean(shrink?.active);
+
     if (holding) {
-      // Held: the press has started the throw, but the dice are in the hand until let go.
+      clearedIdle = false;
       holdFrame(h!, now);
       wasHeld = true;
       render = true;
     } else if (wasHeld && !throwing) {
-      // Let go without a throw (cooldown, too short): back to rest.
       wasHeld = false;
-      apply(null);
+      if (mode === "overlay" && !visibleIdle) hideAll();
+      else apply(null);
       render = true;
-    } else if (throwing) wasHeld = false;
+    } else if (throwing) {
+      wasHeld = false;
+      clearedIdle = false;
+    }
+
     if (c && c.id !== lastId) {
       lastId = c.id;
       lastT = 0;
       settled = false;
     }
+
     if (c && !settled && !holding) {
       const t = now - c.startedAt;
       const effect = EFFECTS[c.effect];
@@ -543,22 +716,39 @@ function runDriver({
         assets.sparkMat.color.set(b.color);
       }
       lastT = t;
-      apply(sample(effect, c.th, t), effect);
+      const emergeU =
+        mode === "overlay" && c.effect !== "grabDrop"
+          ? Math.min(1, Math.max(0, t / EMERGE_MS))
+          : 1;
+      const scaleMul = emergeU < 1 ? 0.35 + 0.65 * easeOutBack(emergeU) : 1;
+      apply(sample(effect, c.th, t), effect, 1, scaleMul);
       if (frozenAt === undefined) controller.tick(now);
-      // A frozen frame is drawn once and then held.
       settled =
         frozenAt !== undefined || controller.state?.status !== "throwing";
       if (frozenAt === undefined && controller.state?.status === "failed")
-        returning = now;
+        returning = mode === "overlay" ? null : now;
       render = true;
+    } else if (shrinking && shrink) {
+      clearedIdle = false;
+      if (shrinkFrame(shrink, now)) render = true;
     } else if (returning !== null) {
-      // The request failed and the dice left the table: put them back, fading in.
       const k = Math.min(1, (now - returning) / 350);
       apply(null, null, k);
       if (k >= 1) returning = null;
       render = true;
+    } else if (
+      mode === "overlay" &&
+      !visibleIdle &&
+      !throwing &&
+      !holding &&
+      !shrinking &&
+      !clearedIdle
+    ) {
+      hideAll();
+      clearedIdle = true;
+      render = true;
     }
-    // Particles: stateless motion from their birth time.
+
     const sp = refs.sparks.current;
     if (sp && particles.length) {
       for (let k = particles.length - 1; k >= 0; k--)
@@ -586,12 +776,19 @@ function runDriver({
     if (render) draw();
   };
 
-  // The canvas may not be sized on the first call; draw the resting dice again on the next frames.
-  apply(null);
+  if (mode === "overlay" && !visibleIdle && !controller.busy) {
+    hideAll();
+    clearedIdle = true;
+  } else {
+    apply(null);
+  }
   draw();
   let frames = 0;
   let raf = requestAnimationFrame(function warm() {
-    if (!controller.state) apply(null);
+    if (!controller.state) {
+      if (mode === "overlay" && !visibleIdle) hideAll();
+      else apply(null);
+    }
     draw();
     if (++frames < 3) raf = requestAnimationFrame(warm);
   });
@@ -603,6 +800,82 @@ function runDriver({
     cancelAnimationFrame(raf);
     cancelAnimationFrame(loop);
   };
+}
+
+function syncOverlayCamera(
+  camera: Camera,
+  size: { width: number; height: number },
+  dockInsetPx: number,
+  topInsetPx: number,
+  domElement: HTMLCanvasElement,
+  boundsRef: RefObject<PlayBounds> | undefined,
+  projectorRef: RefObject<ClientProjector | null> | undefined,
+  diePxRef: RefObject<number>,
+) {
+  if (!(camera instanceof PerspectiveCamera)) return;
+  if (size.width <= 0 || size.height <= 0) return;
+
+  const targetPx = Math.max(
+    52,
+    Math.min(68, Math.min(size.width, size.height) * 0.115),
+  );
+  diePxRef.current = targetPx;
+
+  const halfTan = Math.tan((OVERLAY_FOV * Math.PI) / 360);
+  const H = 0.5 + size.height / (2 * targetPx * halfTan);
+  camera.position.set(0, H, H * 0.14);
+  camera.lookAt(0, 0, 0);
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+
+  const ray = new Raycaster();
+  const ground = new Plane(new Vector3(0, 1, 0), 0);
+  const out = new Vector3();
+  const hitAt = (nx: number, ny: number): Vector3 | null => {
+    ray.setFromCamera(new Vector2(nx, ny), camera);
+    return ray.ray.intersectPlane(ground, out) ? out.clone() : null;
+  };
+
+  const padX = Math.max(20, targetPx * 0.35);
+  const leftNdc = (padX / size.width) * 2 - 1;
+  const rightNdc = ((size.width - padX) / size.width) * 2 - 1;
+  const topNdc = 1 - ((topInsetPx + 14) / size.height) * 2;
+  const bottomNdc = 1 - ((size.height - dockInsetPx - 10) / size.height) * 2;
+
+  const tl = hitAt(leftNdc, topNdc);
+  const tr = hitAt(rightNdc, topNdc);
+  const bl = hitAt(leftNdc, bottomNdc);
+  const br = hitAt(rightNdc, bottomNdc);
+
+  if (tl && tr && bl && br && boundsRef) {
+    const minX = Math.max(tl.x, bl.x);
+    const maxX = Math.min(tr.x, br.x);
+    const minZ = Math.max(tl.z, tr.z);
+    const maxZ = Math.min(bl.z, br.z);
+    if (maxX - minX > 2.2 && maxZ - minZ > 2.2) {
+      boundsRef.current = { kind: "rect", minX, maxX, minZ, maxZ };
+    }
+  }
+
+  if (projectorRef) {
+    const plane = new Plane(new Vector3(0, 1, 0), -0.5);
+    const pOut = new Vector3();
+    const pRay = new Raycaster();
+    const pNdc = new Vector2();
+    projectorRef.current = (clientX, clientY, planeY = 0.5) => {
+      const rect = domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      pNdc.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      plane.constant = -planeY;
+      pRay.setFromCamera(pNdc, camera);
+      return pRay.ray.intersectPlane(plane, pOut)
+        ? [pOut.x, planeY, pOut.z]
+        : null;
+    };
+  }
 }
 
 interface Particle {
@@ -620,16 +893,26 @@ function Stage({
   onStats,
   frozenAt,
   hold,
+  mode = "tray",
+  boundsRef,
+  dockInsetPx = 156,
+  topInsetPx = 16,
+  projectorRef,
+  shrinkTargetRef,
+  visibleIdle = true,
 }: Props) {
   const spec = TIERS[tier];
   const advance = useThree((s) => s.advance);
   const camera = useThree((s) => s.camera);
+  const size = useThree((s) => s.size);
+  const gl = useThree((s) => s.gl);
   const dice = useRef<InstancedMesh>(null);
   const shadows = useRef<InstancedMesh>(null);
   const sparks = useRef<InstancedMesh>(null);
   const cup = useRef<Mesh>(null);
   const spoon = useRef<Group>(null);
   const rune = useRef<Group>(null);
+  const diePxRef = useRef(60);
 
   const assets = useMemo(() => makeAssets(), []);
 
@@ -638,43 +921,81 @@ function Stage({
     [assets],
   );
 
-  // Everything per frame happens outside React: sample, write matrices, ask for a render.
+  // Revised near-overhead perspective camera + dynamic viewport-rect physics bounds in overlay mode.
+  useEffect(() => {
+    if (mode !== "overlay") return;
+    syncOverlayCamera(
+      camera,
+      size,
+      dockInsetPx,
+      topInsetPx,
+      gl.domElement,
+      boundsRef,
+      projectorRef,
+      diePxRef,
+    );
+    advance(performance.now());
+  }, [
+    mode,
+    camera,
+    size,
+    dockInsetPx,
+    topInsetPx,
+    boundsRef,
+    projectorRef,
+    gl.domElement,
+    advance,
+  ]);
+
   useEffect(
     () =>
       runDriver({
         assets,
         refs: { dice, shadows, sparks, cup, spoon, rune },
         controller,
-        // frameloop="never": the driver renders exactly once per animation frame, only when
-        // something moved, with no second scheduling pass.
         draw: () => advance(performance.now()),
         camera,
+        domElement: gl.domElement,
         onCue,
         restFaces,
         rest,
         cap: spec.particles,
         frozenAt,
         hold,
+        mode,
+        boundsRef,
+        shrinkTargetRef,
+        visibleIdle,
+        diePxRef,
       }),
     [
       assets,
       controller,
       advance,
       camera,
+      gl.domElement,
       onCue,
       restFaces,
       rest,
       spec.particles,
       frozenAt,
       hold,
+      mode,
+      boundsRef,
+      shrinkTargetRef,
+      visibleIdle,
     ],
   );
 
   return (
     <>
-      <color attach="background" args={["#000000"]} />
-      <mesh geometry={assets.feltGeo} material={assets.feltMat} />
-      <mesh geometry={assets.rimGeo} material={assets.rimMat} />
+      {mode === "tray" ? (
+        <>
+          <color attach="background" args={["#000000"]} />
+          <mesh geometry={assets.feltGeo} material={assets.feltMat} />
+          <mesh geometry={assets.rimGeo} material={assets.rimMat} />
+        </>
+      ) : null}
       <instancedMesh
         ref={shadows}
         args={[assets.shadowGeo, assets.shadowMat, 2]}
@@ -693,26 +1014,28 @@ function Stage({
         frustumCulled={false}
         renderOrder={3}
       />
-      <mesh
-        ref={cup}
-        geometry={assets.cupGeo}
-        material={assets.cupMat}
-        visible={false}
-        renderOrder={4}
-      />
-      {/* A catapult spoon: hinged on the felt, its bowl towards the player. */}
-      <group ref={spoon} visible={false}>
-        <mesh geometry={assets.spoonGeo} material={assets.woodMat} />
-        <mesh geometry={assets.spoonInGeo} material={assets.woodInMat} />
-      </group>
-      {/* The rune ring lies on the felt; its animated turn is about the vertical. */}
-      <group ref={rune} visible={false}>
-        <mesh
-          geometry={assets.runeGeo}
-          material={assets.runeMat}
-          rotation-x={-Math.PI / 2}
-        />
-      </group>
+      {mode === "tray" ? (
+        <>
+          <mesh
+            ref={cup}
+            geometry={assets.cupGeo}
+            material={assets.cupMat}
+            visible={false}
+            renderOrder={4}
+          />
+          <group ref={spoon} visible={false}>
+            <mesh geometry={assets.spoonGeo} material={assets.woodMat} />
+            <mesh geometry={assets.spoonInGeo} material={assets.woodInMat} />
+          </group>
+          <group ref={rune} visible={false}>
+            <mesh
+              geometry={assets.runeGeo}
+              material={assets.runeMat}
+              rotation-x={-Math.PI / 2}
+            />
+          </group>
+        </>
+      ) : null}
       {onStats ? <Stats onStats={onStats} /> : null}
     </>
   );
@@ -726,7 +1049,6 @@ function Stats({ onStats }: { onStats: (s: StageStats) => void }) {
     const now = performance.now();
     if (a.since === 0) a.since = now;
     if (now - a.since > 500) {
-      // Frames are drawn only while something moves, so a quiet half-second reports nothing.
       if (a.frames > 2)
         onStats({
           fps: Math.round((a.frames * 1000) / (now - a.since)),
@@ -742,20 +1064,32 @@ function Stats({ onStats }: { onStats: (s: StageStats) => void }) {
 /** The 3D dice stage. One canvas, rendered by the driver only while something moves (`frameloop="never"`). */
 export default function Scene3D(props: Props) {
   const spec = TIERS[props.tier];
+  const overlay = props.mode === "overlay";
   return (
     <Canvas
       frameloop="never"
       dpr={[1, spec.dprCap]}
       gl={{
         antialias: spec.antialias,
-        // Opaque: no blending with the page behind the canvas on every frame.
-        alpha: false,
+        alpha: overlay,
+        premultipliedAlpha: overlay,
         stencil: false,
         powerPreference: props.tier === 1 ? "low-power" : "high-performance",
       }}
-      camera={{ position: [0, 7.6, 6.4], fov: 38, near: 0.1, far: 60 }}
-      onCreated={({ camera }) => camera.lookAt(0, 0, 0.5)}
-      style={{ touchAction: "none" }}
+      camera={
+        overlay
+          ? { position: [0, 15, 2.1], fov: OVERLAY_FOV, near: 0.1, far: 80 }
+          : { position: [0, 7.6, 6.4], fov: 38, near: 0.1, far: 60 }
+      }
+      onCreated={({ camera }) => {
+        if (overlay) camera.lookAt(0, 0, 0);
+        else camera.lookAt(0, 0, 0.5);
+      }}
+      style={{
+        touchAction: "none",
+        pointerEvents: "none",
+        background: "transparent",
+      }}
     >
       <Stage {...props} />
     </Canvas>

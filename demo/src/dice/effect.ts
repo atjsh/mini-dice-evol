@@ -102,3 +102,13 @@ export const REST: [Vec3, Vec3] = [
 /** Radius of the felt inside the tray's rim. */
 export const TRAY_RADIUS = 3.6;
 export const REST_YAW: [number, number] = [18, -24];
+
+/** Arena boundary for the physics planner: circular felt tray (default) or rectangular chat viewport. */
+export type PlayBounds =
+  | { kind: "circle"; radius: number }
+  | { kind: "rect"; minX: number; maxX: number; minZ: number; maxZ: number };
+
+export const DEFAULT_BOUNDS: PlayBounds = {
+  kind: "circle",
+  radius: TRAY_RADIUS,
+};
