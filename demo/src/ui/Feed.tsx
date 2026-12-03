@@ -469,7 +469,7 @@ const FeedRow = forwardRef<
       <div
         className={
           line
-            ? "w-full rounded-2xl bg-muted/70 px-4 py-2 text-center text-xs font-semibold md:text-sm"
+            ? "w-full rounded-2xl bg-[var(--surface-line)] px-4 py-2 text-center text-xs font-semibold md:text-sm"
             : cn(
                 "max-w-[88%] px-4 py-3 md:max-w-[78%] md:px-5",
                 mine
@@ -567,7 +567,10 @@ export function Feed({
       onScroll={handleScroll}
       onWheel={onUserScroll}
       onTouchMove={onUserScroll}
-      style={{ paddingBottom: dockInsetPx + 24 }}
+      style={{
+        paddingBottom: dockInsetPx + 24,
+        WebkitOverflowScrolling: "touch",
+      }}
       className="h-full overflow-y-auto overscroll-y-contain px-3 pt-4 [overflow-anchor:none] md:px-6 md:pt-6"
     >
       <div className="mx-auto flex max-w-4xl flex-col gap-3">

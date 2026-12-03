@@ -242,6 +242,25 @@ export function matcap(
   return tex;
 }
 
+/** Draws a rounded-rectangle subpath without `ctx.roundRect` (added in Safari 16.0). */
+function roundedRectPath(
+  g: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  g.beginPath();
+  g.moveTo(x + rad, y);
+  g.arcTo(x + w, y, x + w, y + h, rad);
+  g.arcTo(x + w, y + h, x, y + h, rad);
+  g.arcTo(x, y + h, x, y, rad);
+  g.arcTo(x, y, x + w, y, rad);
+  g.closePath();
+}
+
 /**
  * A die's studio contact shadow: a wide soft ambient penumbra paired with a subtle inner
  * contact core so dice feel grounded without looking muddy on Light Mode surfaces.
@@ -259,16 +278,15 @@ export function shadowTex(size = 128): CanvasTexture {
   // Layer 1: wide soft ambient penumbra.
   g.shadowColor = "rgba(15, 23, 42, 0.42)";
   g.shadowBlur = size * 0.19;
-  g.beginPath();
-  g.roundRect(m - off, m, side, side, size * 0.14);
+  roundedRectPath(g, m - off, m, side, side, size * 0.14);
   g.fill();
 
   // Layer 2: subtle tighter contact core.
   const inset = size * 0.06;
   g.shadowColor = "rgba(15, 23, 42, 0.34)";
   g.shadowBlur = size * 0.08;
-  g.beginPath();
-  g.roundRect(
+  roundedRectPath(
+    g,
     m + inset - off,
     m + inset,
     side - inset * 2,

@@ -38,6 +38,8 @@ export default defineConfig({
   cacheDir: ".vite",
   build: {
     outDir: "build",
+    target: ["es2021", "safari15.4"],
+    cssTarget: "safari15.4",
     // three.js is one lazy chunk (~240 KB gzipped), loaded only for 3D tiers.
     chunkSizeWarningLimit: 1000,
     rolldownOptions: { output: { codeSplitting: { groups: vendorChunks } } },

@@ -143,7 +143,7 @@ export function DiceOverlay({
             className="absolute inset-x-0 flex justify-center"
             style={{ bottom: dockInsetPx + 24 }}
           >
-            <div className="rounded-3xl bg-background/85 px-6 py-4 shadow-lg ring-1 ring-border backdrop-blur-md">
+            <div className="rounded-3xl bg-[var(--surface-popover)] px-6 py-4 shadow-lg ring-1 ring-border backdrop-blur-md">
               <Dice2D
                 controller={controller}
                 restFaces={restFaces}
@@ -180,7 +180,7 @@ export function DiceOverlay({
           style={{ top: topInsetPx + 14 }}
           aria-live="polite"
         >
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-popover/90 px-3.5 py-1 text-xs font-medium text-popover-foreground shadow-sm ring-1 ring-border backdrop-blur-md">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-popover)] px-3.5 py-1 text-xs font-medium text-popover-foreground shadow-sm ring-1 ring-border backdrop-blur-md">
             {waitingSlow ? <Spinner className="size-3" /> : null}
             {caption}
           </span>
@@ -198,7 +198,7 @@ export function DiceOverlay({
 
       {settings.debug ? (
         <div
-          className="absolute right-3 rounded-xl bg-popover/85 px-2.5 py-1 font-mono text-[11px] text-muted-foreground shadow-sm ring-1 ring-border backdrop-blur-sm"
+          className="absolute right-3 rounded-xl bg-[var(--surface-popover)] px-2.5 py-1 font-mono text-[11px] text-muted-foreground shadow-sm ring-1 ring-border backdrop-blur-sm"
           style={{ top: topInsetPx + 10 }}
         >
           T{tier} · {t(`settings.input.${settings.throwInput}`)}

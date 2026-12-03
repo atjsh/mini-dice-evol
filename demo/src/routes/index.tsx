@@ -182,9 +182,9 @@ function MiniDiceGame() {
   };
 
   return (
-    <div className="flex h-dvh w-screen overflow-hidden bg-background text-foreground">
+    <div className="fixed inset-0 flex h-dvh w-screen overflow-hidden bg-background text-foreground">
       {/* Desktop V1 Left Sidebar */}
-      <aside className="hidden h-full w-80 shrink-0 flex-col border-r border-border bg-muted/45 p-4 md:flex lg:w-96 dark:bg-black">
+      <aside className="hidden h-full w-80 shrink-0 flex-col border-r border-border bg-[var(--surface-sidebar)] p-4 md:flex lg:w-96">
         <SidebarContent
           cash={game.cash}
           stock={game.stock}
@@ -207,7 +207,7 @@ function MiniDiceGame() {
         {/* Mobile Sticky Top Header */}
         <header
           ref={mobileHeaderRef}
-          className="z-20 flex items-center justify-between border-b border-border bg-background/80 px-4 py-2.5 backdrop-blur-lg md:hidden dark:bg-black/75"
+          className="z-20 flex items-center justify-between border-b border-border bg-[var(--surface-dock)] px-4 py-2.5 backdrop-blur-lg md:hidden"
         >
           <Wordmark size="sm" />
           <div className="flex items-center gap-1">
@@ -237,7 +237,7 @@ function MiniDiceGame() {
         {/* Layer 2: Sticky Frosted Bottom Dock */}
         <div
           ref={dockRef}
-          className="absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 overscroll-none border-t border-border bg-background/80 px-2.5 pt-2 pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))] backdrop-blur-lg md:gap-2.5 md:px-4 md:pt-2.5 dark:bg-black/75"
+          className="absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 overscroll-none border-t border-border bg-[var(--surface-dock)] px-2.5 pt-2 pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))] backdrop-blur-lg md:gap-2.5 md:px-4 md:pt-2.5"
         >
           <MapStatusBar position={game.position} />
 
